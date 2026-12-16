@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.24.2](https://github.com/liaolongdong/account-password-helper/compare/v3.24.1...v3.24.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **deps:** 通过 pnpm overrides 修复依赖安全漏洞 ([5e00a8d](https://github.com/liaolongdong/account-password-helper/commit/5e00a8dce252d40b0a1607a4149a3aa8a1cfc9d1))
+* **deps:** 通过 pnpm overrides 修复依赖安全漏洞 ([4508b16](https://github.com/liaolongdong/account-password-helper/commit/4508b1612d258121a43f0b4a10614db8cb299015))
+
 ## [3.24.1](https://github.com/liaolongdong/account-password-helper/compare/v3.24.0...v3.24.1) (2026-11-18)
 
 
