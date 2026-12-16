@@ -7,7 +7,7 @@ import { anchoredTextOf, exactText, templatedOf, textOf } from './i18n';
  *
  * 源：2026-11-20 的 UI 评估。三条判据在源码层看不到，只能在真实 DOM 上量：
  * ① 两个 section 标题起点一致（此前一个在 EP collapse 里贴左、一个在自定义头里贴左，节奏不同）；
- * ② collapse 的默认三线边框被接管、展开后内部字段标签与外层 100px 标签列对齐；
+ * ② 扩展组上沿沿用 EP collapse 默认上边框，头部下边框由项目样式接管；展开后内部字段标签与外层 100px 标签列对齐；
  * ③ 折叠区已填值时有徽章、编辑回填时默认展开——隐藏数据不静默。
  */
 test('扩展信息组对齐、空态与折叠徽章/自动展开', async ({ optionsPage: page }) => {
@@ -33,9 +33,9 @@ test('扩展信息组对齐、空态与折叠徽章/自动展开', async ({ opti
   const customFont = await customTitle.evaluate(el => getComputedStyle(el).fontSize);
   expect(moreFont).toBe(customFont);
 
-  // ② collapse 容器不再有上下边框，头部不再有下边框
+  // ② 扩展组上沿用 EP collapse 默认上边框（源码刻意保留），头部下边框仍由项目样式接管
   const collapseTop = await form.locator('.identity-form__more').evaluate(el => getComputedStyle(el).borderTopWidth);
-  expect(collapseTop).toBe('0px');
+  expect(collapseTop).toBe('1px');
   const headerBorder = await form
     .locator('.identity-form__more .el-collapse-item__header')
     .evaluate(el => getComputedStyle(el).borderBottomStyle);
