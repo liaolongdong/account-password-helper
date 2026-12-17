@@ -7,9 +7,10 @@
  * 误判「没有眼睛」，钥匙图标避让偏移落到 6px，直接压在眼睛占据的右缘 28px 区上；
  * 眼睛点击回调自身还会 `input.focus()`，因此每次点眼睛立即触发重叠。
  *
- * 本文件钉住调用点契约：聚焦登录字段时传给 `showTriggerFor` 的 `hasEyeToggle`
+ * 本文件钉住调用点契约：聚焦登录字段时传给 `showTriggerFor` 的 `eyeToggleReserve`
  * 必须以「该字段是否为被托管的密码字段」为准（稳定标记 data-aph-password），
- * 而不是以会被揭示动作改写的当前 type 为准。字段是否算登录框的判定由既有用例覆盖，
+ * 而不是以会被揭示动作改写的当前 type 为准。jsdom 无布局，眼睛按钮按「锚定 input 右缘」
+ * 定位，故被托管的密码框预留整枚按钮的 28px。字段是否算登录框的判定由既有用例覆盖，
  * 这里固定 shouldShowSidePanel 为 true，只断言避让参数。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -84,7 +85,7 @@ describe('钥匙图标对眼睛按钮的避让判定', () => {
     config: Record<string, unknown>,
     pick: (fields: { user: HTMLInputElement; pwd: HTMLInputElement }) => HTMLInputElement,
     mutate?: (input: HTMLInputElement) => void,
-  ): Promise<{ input: HTMLInputElement; hasEyeToggle: boolean | undefined; calls: number }> => {
+  ): Promise<{ input: HTMLInputElement; eyeToggleReserve: number | undefined; calls: number }> => {
     const fields = buildLoginDom();
     installChromeMock(config);
     const instance = new FormDetector();
@@ -104,7 +105,7 @@ describe('钥匙图标对眼睛按钮的避让判定', () => {
     const last = showTriggerFor.mock.calls[showTriggerFor.mock.calls.length - 1];
     return {
       input,
-      hasEyeToggle: (last?.[1] as { hasEyeToggle?: boolean } | undefined)?.hasEyeToggle,
+      eyeToggleReserve: (last?.[1] as { eyeToggleReserve?: number } | undefined)?.eyeToggleReserve,
       calls: showTriggerFor.mock.calls.length,
     };
   };
@@ -122,7 +123,7 @@ describe('钥匙图标对眼睛按钮的避让判定', () => {
   });
 
   it('揭示态（type 已切为 text）密码框聚焦：仍为眼睛预留避让', async () => {
-    const { input, hasEyeToggle, calls } = await focusAndCapture(
+    const { input, eyeToggleReserve, calls } = await focusAndCapture(
       makeConfig({ passwordVisibilityToggle: true }),
       f => f.pwd,
       pwd => {
@@ -134,24 +135,33 @@ describe('钥匙图标对眼睛按钮的避让判定', () => {
     // 前置：眼睛功能确已托管该字段（否则断言会因注入失败而空洞通过）
     expect(input.dataset.aphPassword).toBe('true');
     expect(calls).toBe(1);
-    expect(hasEyeToggle).toBe(true);
+    expect(eyeToggleReserve).toBe(28);
   });
 
   it('密文态密码框聚焦：为眼睛预留避让（既有行为回归守卫）', async () => {
-    const { hasEyeToggle, calls } = await focusAndCapture(makeConfig({ passwordVisibilityToggle: true }), f => f.pwd);
+    const { eyeToggleReserve, calls } = await focusAndCapture(
+      makeConfig({ passwordVisibilityToggle: true }),
+      f => f.pwd,
+    );
     expect(calls).toBe(1);
-    expect(hasEyeToggle).toBe(true);
+    expect(eyeToggleReserve).toBe(28);
   });
 
   it('账号框聚焦：不预留避让', async () => {
-    const { hasEyeToggle, calls } = await focusAndCapture(makeConfig({ passwordVisibilityToggle: true }), f => f.user);
+    const { eyeToggleReserve, calls } = await focusAndCapture(
+      makeConfig({ passwordVisibilityToggle: true }),
+      f => f.user,
+    );
     expect(calls).toBe(1);
-    expect(hasEyeToggle).toBe(false);
+    expect(eyeToggleReserve).toBe(0);
   });
 
   it('眼睛功能关闭时密码框聚焦：不预留避让', async () => {
-    const { hasEyeToggle, calls } = await focusAndCapture(makeConfig({ passwordVisibilityToggle: false }), f => f.pwd);
+    const { eyeToggleReserve, calls } = await focusAndCapture(
+      makeConfig({ passwordVisibilityToggle: false }),
+      f => f.pwd,
+    );
     expect(calls).toBe(1);
-    expect(hasEyeToggle).toBe(false);
+    expect(eyeToggleReserve).toBe(0);
   });
 });

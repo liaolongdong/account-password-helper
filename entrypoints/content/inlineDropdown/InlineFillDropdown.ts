@@ -747,10 +747,13 @@ const PANEL_MARGIN = 8;
 /** 窄视口（如嵌套 iframe 登录框）下面板高度的压缩下限（px），保证搜索行 + 至少一条账号可用 */
 const PANEL_MIN_HEIGHT = 120;
 
+/** 触发图标距输入框右内缘的基础偏移（px，无眼睛图标需要避让时） */
+const TRIGGER_BASE_RIGHT_OFFSET = 6;
+
 /** showTriggerFor 选项 */
 interface TriggerOptions {
-  /** 该字段是否已存在密码显隐眼睛图标（用于图标避让） */
-  hasEyeToggle?: boolean;
+  /** 密码显隐眼睛按钮从该字段右缘向内占去的宽度（px，用于图标避让；无眼睛时为 0） */
+  eyeToggleReserve?: number;
 }
 
 /**
@@ -768,7 +771,7 @@ export class InlineFillDropdown {
   /** 当前锚定的输入框 */
   private currentInput: HTMLInputElement | null = null;
   /** 触发图标右内缘偏移（避让眼睛图标时增大） */
-  private iconRightOffset = 6;
+  private iconRightOffset = TRIGGER_BASE_RIGHT_OFFSET;
 
   /** 全量匹配账号（打开面板时拉取） */
   private accounts: MatchingAccountMeta[] = [];
@@ -886,7 +889,8 @@ export class InlineFillDropdown {
     }
 
     this.currentInput = input;
-    this.iconRightOffset = options.hasEyeToggle ? 28 : 6;
+    // 钥匙右缘贴住眼睛按钮左缘：眼睛只压进字段一截时只让出那一截，压得比基础偏移还浅则不必让
+    this.iconRightOffset = Math.max(TRIGGER_BASE_RIGHT_OFFSET, options.eyeToggleReserve ?? 0);
     this.ensureShadow();
 
     this.iconVisible = true;

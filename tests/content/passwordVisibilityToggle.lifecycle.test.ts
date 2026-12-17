@@ -370,21 +370,32 @@ describe('宿主 position 的归属与引用计数', () => {
 
 describe('锚点归属判定的实时性', () => {
   it('跟随停摆时按需补测，不返回陈旧锚点（否则钥匙图标避让会重叠）', () => {
-    // 宽可视字段盒：尾随空间充足且无兄弟占据 → 锚定父元素右缘
+    // 宽可视字段盒：尾随空间充足且无兄弟占据 → 锚定父元素右缘，按钮整体落在 input 之外
     const { parent, inputs } = mountForm(1);
     layout.setRect(parent, { left: 100, top: 50, width: 300, height: 40 });
     layout.setRect(inputs[0], { left: 100, top: 52, width: 200, height: 36 });
     manager.init();
 
-    expect(manager.anchorsToInputRight(inputs[0])).toBe(false);
+    expect(manager.trailingReserveOf(inputs[0])).toBe(0);
 
-    // 页面收敛为贴合 input 的窄盒：锚点应翻回 input 右缘
+    // 页面收敛为贴合 input 的窄盒：锚点应翻回 input 右缘，按钮整枚压在 input 内
     layout.setRect(parent, { left: 100, top: 50, width: 202, height: 40 });
-    expect(manager.anchorsToInputRight(inputs[0])).toBe(true);
+    expect(manager.trailingReserveOf(inputs[0])).toBe(28);
   });
 
-  it('未注入按钮的 input 保守返回 true（保留避让偏移）', () => {
-    expect(manager.anchorsToInputRight(document.createElement('input'))).toBe(true);
+  it('尾随空间不足一枚按钮时只报压进 input 的那一截（钥匙按它让位，不再压住半个眼睛）', () => {
+    // 字段盒比 input 宽 12px：按钮锚到父元素右缘（left = 412 - 28 = 384），仍有 16px 落在 input 内
+    const { parent, inputs } = mountForm(1);
+    layout.setRect(parent, { left: 100, top: 50, width: 312, height: 40 });
+    layout.setRect(inputs[0], { left: 100, top: 52, width: 300, height: 36 });
+    manager.init();
+
+    expect(manager.trailingReserveOf(inputs[0])).toBe(16);
+    expect(hostsOf(parent)[0].style.left).toBe('284px');
+  });
+
+  it('未注入按钮的 input 保守按整枚按钮预留', () => {
+    expect(manager.trailingReserveOf(document.createElement('input'))).toBe(28);
   });
 
   it('锚点解析排除自家定位盒：宽字段盒上不因按钮占位而自我坍缩', () => {
@@ -399,7 +410,7 @@ describe('锚点归属判定的实时性', () => {
     layout.setRect(host, { left: 372, top: 58, width: 24, height: 24 });
 
     // 把宿主算进「尾随已被占据」会让锚点退回 input 右缘（left 变成 172px），按钮就此左移
-    expect(manager.anchorsToInputRight(inputs[0])).toBe(false);
+    expect(manager.trailingReserveOf(inputs[0])).toBe(0);
     expect(host.style.left).toBe('272px');
   });
 });
