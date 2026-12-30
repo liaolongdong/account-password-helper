@@ -35,12 +35,42 @@
     <p class="backup-chip-panel__note">
       {{ t('options.backupChip.note') }}
     </p>
+
+    <!-- 降噪的落点放在这里而不是另开一个设置弹窗：用户来点徽标的那一刻就是「别老催我」这个念头
+         发生的时候，为它跑一趟「安全设置」要先做一次归类判断。三档按打扰强度从紧到松排列，
+         默认选中 `strict`（= 改造前的行为），改档只影响横幅、不影响上面这两行状态。 -->
+    <div class="backup-chip-panel__cadence">
+      <span
+        id="backup-cadence-label"
+        class="backup-chip-panel__cadence-label"
+        >{{ t('options.backupChip.cadenceLabel') }}</span
+      >
+      <el-radio-group
+        :model-value="cadence"
+        size="small"
+        aria-labelledby="backup-cadence-label"
+        @change="handleCadenceChange"
+      >
+        <el-radio-button value="strict">
+          {{ t('options.backupChip.cadenceStrict') }}
+        </el-radio-button>
+        <el-radio-button value="weekly">
+          {{ t('options.backupChip.cadenceWeekly') }}
+        </el-radio-button>
+        <el-radio-button value="bannerOff">
+          {{ t('options.backupChip.cadenceOff') }}
+        </el-radio-button>
+      </el-radio-group>
+      <p class="backup-chip-panel__cadence-hint">
+        {{ t('options.backupChip.cadenceHint') }}
+      </p>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { useI18n } from '@/utils/i18n';
-import type { BackupChipState, BackupVaultKind } from '@/utils/backup/changeDetection';
+import type { BackupChipState, BackupReminderCadence, BackupVaultKind } from '@/utils/backup/changeDetection';
 import { backupLevelOfVerdict } from '@/utils/backup/changeDetection';
 import { describeBackupActionLabel, describeVaultBackupState, vaultLabelOf } from '@/utils/backup/backupStateText';
 
@@ -50,6 +80,8 @@ import { describeBackupActionLabel, describeVaultBackupState, vaultLabelOf } fro
  * 徽标点开的落点。此前点击是「按最差那一档单路分派」：最差库是个人信息库就跳库内弹窗，
  * 否则直接导 `.aph`——用户点之前不知道会被送去哪里，备完一份也不知道另一份还欠着。
  * 这里把判据早就算好的 `perVault` 明细变成可点动作：一行一库，状态 + 对应的导出入口。
+ * 面板底部另有一档「横幅提醒节奏」：徽标是常驻状态、横幅是一次打扰，用户想调的是后者，
+ * 本组件只把选择交出去，落盘与判据都在 `utils/storage/backupReminder` 与 `utils/backup` 里。
  *
  * 纯展示：不读 storage、不碰加密。导出与跳库沿用父层已有的两条链路（`backupExport` 命令与
  * `openIdentity`），本组件不新增任何数据访问面——徽标那条「绝不为提醒解密任何数据」的边界
@@ -58,17 +90,33 @@ import { describeBackupActionLabel, describeVaultBackupState, vaultLabelOf } fro
 const props = defineProps<{
   /** 徽标档位状态，与头部徽标同一份判据结果 */
   chip: BackupChipState;
+  /** 当前横幅提醒节奏（回显用户上一次的选择） */
+  cadence: BackupReminderCadence;
 }>();
 
-/** 用户点了哪一库的导出：父层据此分派到对应的既有链路 */
-defineEmits<{
+/**
+ * 用户点了哪一库的导出 / 改了提醒节奏：父层据此分派到既有链路与落盘
+ *
+ * 节奏改动不在组件内本地暂存，选择只从 `cadence` prop 回显：本组件因此不可能出现
+ * 「界面已经勾上新档、存储里还是旧档」的私有状态，最坏情况是写盘失败后下次打开管理页
+ * 自动回到真实值（写失败已由 `utils/storage/backupReminder` 记日志）。
+ */
+const emit = defineEmits<{
   action: [vault: BackupVaultKind];
+  cadenceChange: [cadence: BackupReminderCadence];
 }>();
 
 const { t } = useI18n();
 
 /** 行序固定「密码库 → 个人信息库」，与徽标 tooltip 的两行同一读法 */
 const VAULTS = ['passwords', 'identity'] as const;
+
+/** EP 的 `change` 回抛的是选中值，收窄成本组件真正认识的三档 */
+const handleCadenceChange = (value: string | number | boolean): void => {
+  if (value === 'strict' || value === 'weekly' || value === 'bannerOff') {
+    emit('cadenceChange', value);
+  }
+};
 
 /**
  * 逐行状态灯的颜色档
@@ -141,6 +189,44 @@ const dotClass = (vault: BackupVaultKind): string => {
   font-size: 12px;
   line-height: 1.5;
   color: var(--aph-text-secondary);
+}
+
+/* 降噪设置与上面的两库状态之间划一条分隔：它改的是「多久打扰你一次」，
+   不是「你欠不欠备份」，视觉上必须与那两行分属两段，否则会被读成第三行状态。 */
+.backup-chip-panel__cadence {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.backup-chip-panel__cadence-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--aph-text-primary);
+}
+
+.backup-chip-panel__cadence-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--aph-text-secondary);
+}
+
+/* 三档标签各 4 个汉字，等宽排布比自然宽度整齐，也不会让最宽那档看着像当前选项 */
+.backup-chip-panel__cadence :deep(.el-radio-group) {
+  display: flex;
+  width: 100%;
+}
+
+.backup-chip-panel__cadence :deep(.el-radio-button) {
+  flex: 1;
+}
+
+.backup-chip-panel__cadence :deep(.el-radio-button__inner) {
+  width: 100%;
+  font-size: 12px;
 }
 
 /* 白底面板上的状态灯：取 EP 语义色（与横幅底色同一族），不用徽标里那支 #86efac——

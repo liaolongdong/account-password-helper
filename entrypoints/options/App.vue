@@ -54,6 +54,7 @@
         :health-score="passwords.length ? healthReport.score : undefined"
         :health-grade="passwords.length ? healthReport.grade : undefined"
         :backup-chip="backupChip"
+        :reminder-cadence="backupReminder.cadence"
         :lock-loading="clearSessionLoading"
         @add-password="openAddDialogWithActiveTab"
         @open-health="openHealthDialog"
@@ -62,6 +63,7 @@
         @open-identity="openIdentityVaultWithVerify()"
         @open-shortcuts="showShortcutDialog = true"
         @data-command="handleDataCommand"
+        @reminder-cadence-change="handleReminderCadenceChange"
         @settings-command="handleSettingsCommand"
         @open-personalization="openPersonalizationDialog"
         @open-tour="replayTour"
@@ -103,7 +105,8 @@
       />
 
       <!-- 会话内备份轻提醒：从未备份，或本次会话刚改过数据且尚未备份时出一次，
-           关掉之后本次浏览器会话内不再出现（刷新也算）；清单在场时不叠第二条横幅
+           关掉之后本次浏览器会话内不再出现（刷新也算）；「改过没备」这一档还受用户选的
+           提醒节奏与延后截止约束（从未备份不受约束），清单在场时不叠第二条横幅
            （判据见上方 backupNudge 计算属性）。
            进出场套一层 0fr↔1fr 的 grid 壳：卡片高度由内容决定，`auto` 不可插值，没有这层壳，
            淡出结束后下方内容会整块往上跳一次——那比「没有动画」更扎眼。 -->
@@ -119,6 +122,7 @@
             :other-vault="backupNudgeOtherVault"
             @backup="handleBackupNudgeAction"
             @dismiss="handleBackupNudgeDismiss"
+            @snooze="handleBackupNudgeSnooze"
           />
         </div>
       </Transition>
@@ -489,7 +493,16 @@ import { MAX_IDENTITIES } from '@/utils/identity/constants';
 import { getIdentityCrudErrorCode } from '@/utils/storage/identityCrud';
 import { exportEncryptedBackup } from '@/utils/backupExport';
 import { decideBackupNudge } from '@/utils/backup/changeDetection';
+import type { BackupReminderCadence } from '@/utils/backup/changeDetection';
 import { readBackupNudgeDismissed, writeBackupNudgeDismissed } from '@/utils/backup/nudgeDismissal';
+import {
+  AUTO_SILENCE_MS_OF_CADENCE,
+  BACKUP_NUDGE_SNOOZE_MS,
+  getBackupReminderState,
+  setBackupReminderCadence,
+  snoozeBackupNudge,
+} from '@/utils/storage/backupReminder';
+import type { BackupReminderState } from '@/utils/storage/backupReminder';
 import { promptAndVerifyMasterPassword } from '@/utils/masterPasswordVerify';
 import { shouldVerifyIdentityVault } from '@/utils/identityVaultAccess';
 import {
@@ -1385,19 +1398,34 @@ const showActivationChecklist = computed(
  * - `critical`：一次都没通过自检导出过（换机 / 重装 / 误删时零退路），清单不在场时持续提示；
  * - `urgent` + 本次页面会话内确实发生过变更：即用户「刚添加 / 刚改完密码」这个时间点。
  *
- * **三路输入读全之前不出声**（`backupNudgeInputsReady`）：条目数在列表到手那一刻就有，而备份
- * 时间戳、清单状态与上一次的关闭标记都还要各读一次。任何一路没到位，档位都是临时的——
+ * **四路输入读全之前不出声**（`backupNudgeInputsReady`）：条目数在列表到手那一刻就有，而备份
+ * 时间戳、清单状态、上一次的关闭标记与用户选的提醒节奏都还要各读一次。任何一路没到位，档位都是临时的——
  * 时间戳没读到时算成「从未备份」，清单状态没读到时互斥判断形同不存在，关闭标记没读到时
  * 刚关掉的那条会再画一次。用户看到的就是「每次刷新都闪一下再消失」。
  *
  * 关闭记在本次浏览器会话的内存里（`chrome.storage.session`，关浏览器即清、不落盘、
  * 不加闹钟与桌面通知），所以刷新与重开管理页都不会把同一条提醒再推一遍；
  * 与「安全起步清单」互斥：清单在场时它已经把备份列为待办之一。
+ *
+ * 「7 天内不再提示」与「横幅提醒节奏」是另一套东西——它们必须活过这次开机，因此落
+ * `chrome.storage.local`（`utils/storage/backupReminder`）。本文件只负责把这些输入凑齐交给
+ * `decideBackupNudge`，判据与静默规则都不写在这里，避免同一套「该不该出声」在两层各存一份。
  */
 const backupNudgeDismissed = ref(false);
 const backupNudgeDismissalRead = ref(false);
+
+/**
+ * 用户的提醒节奏与待生效的静默截止
+ *
+ * 初值即默认档（`strict`），读取完成前 `backupNudgeInputsReady` 为 false，横幅不会用这份
+ * 占位值出声——它只保证面板里的单选控件有个合法初值。
+ */
+const backupReminder = ref<BackupReminderState>({ cadence: 'strict', snoozedUntil: null });
+const backupReminderRead = ref(false);
+
 const backupNudgeInputsReady = computed(
-  () => backupChipReady.value && activationStateReady.value && backupNudgeDismissalRead.value,
+  () =>
+    backupChipReady.value && activationStateReady.value && backupNudgeDismissalRead.value && backupReminderRead.value,
 );
 const backupNudge = computed(() => {
   if (
@@ -1408,7 +1436,11 @@ const backupNudge = computed(() => {
   ) {
     return null;
   }
-  return decideBackupNudge({ chip: backupChip.value, mutatedThisSession: mutatedThisSession.value });
+  return decideBackupNudge({
+    chip: backupChip.value,
+    mutatedThisSession: mutatedThisSession.value,
+    reminder: { ...backupReminder.value, now: Date.now() },
+  });
 });
 
 /** 关掉本次提醒：内存标记当场翻转（横幅立刻走退场动画），落内存存储只为跨刷新存活 */
@@ -1416,6 +1448,45 @@ const handleBackupNudgeDismiss = (): void => {
   backupNudgeDismissed.value = true;
   void writeBackupNudgeDismissed();
 };
+
+/**
+ * 延后 7 天：先改内存让横幅当场退场，再落盘（与 `handleReviewSnooze` 同口径）
+ *
+ * 这里不走 `backupNudgeDismissed`：那条是「本次开机别说」，落 session 存储、关浏览器即清；
+ * 延后说的是「这 7 天别说」，写进 `snoozedUntil` 后由 `decideBackupNudge` 统一判，
+ * 用户点完刷新、重开浏览器都不会被同一条横幅追第二次。
+ */
+const handleBackupNudgeSnooze = (): void => {
+  const until = Date.now() + BACKUP_NUDGE_SNOOZE_MS;
+  backupReminder.value = { ...backupReminder.value, snoozedUntil: until };
+  void snoozeBackupNudge(until);
+};
+
+/**
+ * 切换横幅节奏
+ *
+ * 与手动延后共用同一个 `snoozedUntil` 字段，所以换档时必须一并清掉：`weekly` → `strict`
+ * 的用户刚明确说要更频繁，不能拿上一档留下的静默期把他挡在外面（落盘侧同口径覆盖）。
+ */
+const handleReminderCadenceChange = (cadence: BackupReminderCadence): void => {
+  backupReminder.value = { cadence, snoozedUntil: null };
+  void setBackupReminderCadence(cadence);
+};
+
+/**
+ * `weekly` 档的自动静默：横幅出现过一次之后，本档自己关掉后续
+ *
+ * 只写存储、**不碰内存里的 `backupReminder`**：否则这条 watch 会在横幅刚画出来的同一帧
+ * 把它判成静默，用户看到的就是「闪一下就没了」，而他要的只是「别每次都来」。
+ * `strict` 的自动静默时长是 `null`，也就是默认档下这段代码一次存储写入都不做——
+ * 「默认保持现状」由此可被测试钉死，而不是一句说明。
+ */
+watch(backupNudge, plan => {
+  if (!plan) return;
+  const autoSilenceMs = AUTO_SILENCE_MS_OF_CADENCE[backupReminder.value.cadence];
+  if (autoSilenceMs === null) return;
+  void snoozeBackupNudge(Date.now() + autoSilenceMs);
+});
 
 /**
  * 另一库是否也该被点名
@@ -2250,6 +2321,12 @@ onMounted(async () => {
   void readBackupNudgeDismissed().then(dismissed => {
     backupNudgeDismissed.value = dismissed;
     backupNudgeDismissalRead.value = true;
+  });
+  // 用户选的横幅节奏与待生效的延后截止：读回来之前也不出声，否则已降噪的用户会在每次
+  // 刷新时先被追一条横幅再消失（同一份判据见 `backupNudgeInputsReady`）
+  void getBackupReminderState().then(state => {
+    backupReminder.value = state;
+    backupReminderRead.value = true;
   });
   // 安全起步清单的暂不提醒状态与体检趋势；两项都只读非敏感摘要，失败时降级为未完成
   void loadActivationState();

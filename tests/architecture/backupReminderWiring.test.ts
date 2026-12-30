@@ -22,7 +22,7 @@
  * 9. 变更分支的文案在中英两套都存在且都带 `{count}`。
  */
 import { describe, expect, it } from 'vitest';
-import { readSource } from '../helpers/architectureScan';
+import { functionBody, readSource } from '../helpers/architectureScan';
 
 const DIALOG = 'components/options/IdentityVaultDialog.vue';
 const COMPOSABLE = 'composables/useIdentityVault.ts';
@@ -34,24 +34,6 @@ const I18N_LITE = 'utils/i18n-lite.ts';
 
 /** 函数体之间的判据窗口（与 `siteFillEntryOverrideWiring` 同口径） */
 const GUARD_WINDOW = 400;
-
-/**
- * 取箭头函数体：从声明处到下一个**顶格** `};`
- *
- * 只认顶格闭合，避免把函数体内的 `const countArgs = { ... };`（缩进 2）当成结束。
- * 声明或结束找不到时直接让断言红，而不是返回空串把守卫变成空跑。
- *
- * @param source 源文件全文
- * @param name 函数名（ const 声明）
- * @returns 函数体文本（含声明行）
- */
-function functionBody(source: string, name: string): string {
-  const start = source.indexOf(`const ${name} = `);
-  expect(start, `源文件里找不到 const ${name}：声明形状变了，本条守卫需要跟着调整`).toBeGreaterThan(-1);
-  const end = source.indexOf('\n};', start);
-  expect(end, `${name} 没有顶格 }; 结尾：提取口径失配`).toBeGreaterThan(start);
-  return source.slice(start, end);
-}
 
 describe('备份提醒的接线', () => {
   it('扫描面读到了被测源文件，判据与时间戳读写函数都在（守卫不得静默空跑）', () => {

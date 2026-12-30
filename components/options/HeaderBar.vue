@@ -59,7 +59,9 @@
           </template>
           <BackupChipPanel
             :chip="backupChip"
+            :cadence="reminderCadence"
             @action="handleBackupAction"
+            @cadence-change="$emit('reminderCadenceChange', $event)"
           />
         </el-popover>
         <button
@@ -411,7 +413,7 @@ import {
   EditPen,
 } from '@element-plus/icons-vue';
 import type { HealthGrade } from '@/utils/passwordHealth';
-import type { BackupChipState, BackupVaultKind } from '@/utils/backup/changeDetection';
+import type { BackupChipState, BackupReminderCadence, BackupVaultKind } from '@/utils/backup/changeDetection';
 import { describeBackupChipDetail, describeBackupChipText } from '@/utils/backup/backupStateText';
 import BrandLogo from '@/components/BrandLogo.vue';
 import BackupChipPanel from './BackupChipPanel.vue';
@@ -445,6 +447,8 @@ const props = defineProps<{
   healthGrade?: HealthGrade;
   /** 备份徽标状态（档位判据在 `utils/backup/changeDetection` 的纯函数里，本组件只负责呈现） */
   backupChip: BackupChipState;
+  /** 当前横幅提醒节奏：透传给徽标面板的降噪控件，本组件不解释也不落盘它 */
+  reminderCadence: BackupReminderCadence;
   /** 一键锁定进行中（复用有效期设置里的清除会话链路的加载态） */
   lockLoading?: boolean;
 }>();
@@ -456,6 +460,8 @@ const emit = defineEmits<{
   openHealth: [];
   /** 数据管理菜单项点击 */
   dataCommand: [command: string];
+  /** 徽标面板改了横幅提醒节奏（落盘与判据都在页面层，本组件只把这一步选择交出去） */
+  reminderCadenceChange: [cadence: BackupReminderCadence];
   /** 安全设置菜单项点击 */
   settingsCommand: [command: string];
   /** 打开偏好设置弹窗 */

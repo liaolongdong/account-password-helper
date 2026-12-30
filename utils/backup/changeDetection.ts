@@ -316,6 +316,35 @@ export interface BackupNudgePlan {
 }
 
 /**
+ * 横幅提醒节奏（用户可选，默认 `strict` = 改造前的既有行为）
+ *
+ * 只约束「会话内轻提醒横幅」，**不约束头部徽标**：徽标是常驻状态、不占注意力，
+ * 降噪降的是打扰而不是信息。判据与呈现分层，档位算多少就是多少，这里只管出声频率。
+ */
+export type BackupReminderCadence = 'strict' | 'weekly' | 'bannerOff';
+
+/** 横幅的降噪闸门输入 */
+export interface BackupNudgeGate {
+  /** 用户选的提醒节奏 */
+  cadence: BackupReminderCadence;
+  /** 延后截止：到点前不再自动弹横幅；null 表示没有待生效的延后 */
+  snoozedUntil: number | null;
+  /** 当前时间（由调用方注入，便于测试） */
+  now: number;
+}
+
+/**
+ * 降噪闸门是否吃掉这一次出声
+ *
+ * `bannerOff` 直接静默；其余档位只在延后未到期时静默。到期后自动恢复，不需要闹钟或清理
+ * 任务——这条判据只在管理页打开时被读一次，代价是一次 `storage.local.get`。
+ */
+export function isSilencedByNudgeGate({ cadence, snoozedUntil, now }: BackupNudgeGate): boolean {
+  if (cadence === 'bannerOff') return true;
+  return snoozedUntil !== null && snoozedUntil > now;
+}
+
+/**
  * 轻提醒的出声判据（横幅只在调用方允许时才渲染，这里只回答「该不该、说什么」）。
  *
  * - `critical`：一次都没通过自检导出过（换机 / 重装 / 误删时零退路），持续提示；
@@ -323,26 +352,35 @@ export interface BackupNudgePlan {
  *   没有 `mutatedThisSession` 这一条，「待备份」档会在每次打开管理页时都推一次，
  *   因为档位可能只是上个月那次改动一直没备份——提醒就此变成噪音。
  *
+ * **降噪闸门只吃 `urgent`，永不静默 `critical`**：`weekly` 与 `bannerOff` 治的是
+ * 「改过没备」被反复重申（用户反馈的「太频繁」），而「从未备份」是唯一不可挽回的档位——
+ * 换机或误删时没有任何退路，替用户把它藏起来不是降噪，是替他承担丢数据的风险。
+ * 该档的会话级「本次不再提示」仍然可用，所以真要一次性关掉也做得到。
+ *
  * 另一库只认 `never` / `pending`（与横幅自己够格出现的两档同口径）：
  * `stale`（备份已久但期间没改过）没有新数据要丢，副句成了噪音；`hidden`（空库）与 `ok` 更不该提。
  * 备完第一份后档位重算、`worstVault` 翻过去，横幅会自然接手第二份，不必在此并列两条。
  *
  * @param chip 徽标已算好的状态（同一份判据的呈现层，不重复计算）
  * @param mutatedThisSession 本会话内是否真的落盘过与备份相关的变更
+ * @param reminder 降噪闸门（用户选的节奏 + 延后截止）
  * @returns 要提示的内容；不需要提示时为 null
  */
 export function decideBackupNudge({
   chip,
   mutatedThisSession,
+  reminder,
 }: {
   chip: BackupChipState;
   mutatedThisSession: boolean;
+  reminder: BackupNudgeGate;
 }): BackupNudgePlan | null {
   if (!chip.visible) return null;
   const other = chip.worstVault === 'identity' ? 'passwords' : 'identity';
   const otherVault = isVerdictOwedNow(chip.perVault[other].verdict) ? other : null;
   if (chip.level === 'critical') return { state: 'never', days: 0, vault: chip.worstVault, otherVault };
   if (chip.level === 'urgent' && mutatedThisSession) {
+    if (isSilencedByNudgeGate(reminder)) return null;
     return { state: 'stale', days: chip.ageDays ?? 0, vault: chip.worstVault, otherVault };
   }
   return null;

@@ -3,10 +3,12 @@
  *
  * 架构守卫的工作对象是仓库源码文本与模块依赖图，而不是运行时行为；这类抽取一旦写错
  * （正则失配、别名变更、目录改名），守卫会**静默空跑**并长期全绿——比没有守卫更糟。
- * 因此把两处真正共享的抽取收在这里，只留一份实现来承载「抽取非空」的责任：
+ * 因此把真正共享的抽取收在这里，只留一份实现来承载「抽取非空」的责任：
  *
  * 1. `computeImportClosure`：从入口出发展开仓库内 import 闭包，供「谁可达某模块」类守卫使用；
- * 2. `listSourceFiles` / `readSource`：按目录递归取源文件，供全文扫描类守卫使用。
+ * 2. `listSourceFiles` / `readSource`：按目录递归取源文件，供全文扫描类守卫使用；
+ * 3. `functionBody`：按顶格闭合取一个 `const` 箭头函数的函数体，供「只能限定到使用位」的
+ *    顺序与反向断言使用（整份文件扫 `not.toContain` 会把注释和别的函数一起算进去）。
  *
  * 解析口径与 `vueFreeMatchKernel.test.ts` 早先的私有实现完全一致（`import type` 判据、
  * `@/` 别名、`.ts`/`.vue`/`index.ts` 候选顺序），只是把路径统一成仓库相对 posix 口径，
@@ -14,6 +16,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'fs';
 import path from 'path';
+import { expect } from 'vitest';
 
 /** 仓库根目录（本文件位于 `tests/helpers/`，上溯两级） */
 export const ROOT = path.resolve(__dirname, '../..');
@@ -120,4 +123,23 @@ export function listSourceFiles(dir: string, extensions: string[] = ['.ts', '.vu
     if (!extensions.some(extension => entry.name.endsWith(extension))) return [];
     return entry.name.endsWith('.d.ts') ? [] : [rel];
   });
+}
+
+/**
+ * 取 `const NAME = ...` 箭头函数的函数体（含声明行），供「使用位」类守卫限定断言窗口
+ *
+ * 结束只认**顶格** `};`：函数体内的对象字面量与嵌套 `const` 都带缩进，把它们的闭合当成
+ * 结束会让窗口缩水成半截函数，断言于是变成空跑。声明或闭合找不到时直接让断言红——
+ * 守卫静默跳过比守卫失败危险得多（形状变了就跟着改判据，别放它过去）。
+ *
+ * @param source 源文件全文
+ * @param name const 声明的函数名
+ * @returns 函数体文本
+ */
+export function functionBody(source: string, name: string): string {
+  const start = source.indexOf(`const ${name} = `);
+  expect(start, `源文件里找不到 const ${name}：声明形状变了，本条守卫需要跟着调整`).toBeGreaterThan(-1);
+  const end = source.indexOf('\n};', start);
+  expect(end, `${name} 没有顶格 }; 结尾：提取口径失配`).toBeGreaterThan(start);
+  return source.slice(start, end);
 }

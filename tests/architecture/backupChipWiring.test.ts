@@ -127,7 +127,7 @@ describe('徽标与轻提醒的出口', () => {
     // 组件不再自己筛库，改由判据侧用同一条 `isVerdictOwedNow` 决定「下一份」点不点名。
     const app = readSource(APP);
     const detection = readSource(DETECTION);
-    expect(app).toContain('decideBackupNudge({ chip: backupChip.value');
+    expect(app).toMatch(/decideBackupNudge\(\{[\s\S]{0,200}chip: backupChip\.value,/);
     expect(app).toContain(':other-vault="backupNudgeOtherVault"');
     expect(detection).toContain('isVerdictOwedNow(chip.perVault[other].verdict)');
   });
@@ -164,21 +164,28 @@ describe('徽标与轻提醒的出口', () => {
   });
 
   /**
-   * 「三路读全才出声」与「关闭跨刷新存活」
+   * 「输入读全才出声」与「关闭态跨刷新存活」
    *
    * 两条都是被用户实际抱怨过的：条目数在列表到手那一刻就有、备份时间戳还要再读一次，
    * 中间那段档位算成「从未备份」——每次刷新先闪一条再消失；而关闭标记原先只是一个
    * `ref`，「本次不再提示」实际只等于「本次文档不再提示」，刷新就要重新关一次。
    * 判据钉的是形状：读全门必须排在出声之前，标记必须走内存存储而不是落盘或退回 `ref`。
+   * 第四路输入（用户选的提醒节奏）由 `backupNudgeCadenceWiring.test.ts` 单独守。
    */
-  it('轻提醒读全三路才出声，关闭态活过刷新但不落盘', () => {
+  it('轻提醒读全输入才出声，关闭态活过刷新但不落盘', () => {
     const app = readSource(APP);
     const dismissal = readSource('utils/backup/nudgeDismissal.ts');
     const chip = readSource(CHIP_COMPOSABLE);
     const keys = readSource('utils/storageKeys.ts');
 
     expect(app, '横幅又回到「先画一条再收掉」：读全门被摘掉了').toContain('!backupNudgeInputsReady.value');
-    expect(app).toContain('backupChipReady.value && activationStateReady.value && backupNudgeDismissalRead.value');
+    for (const flag of [
+      'backupChipReady.value &&',
+      'activationStateReady.value &&',
+      'backupNudgeDismissalRead.value &&',
+    ]) {
+      expect(app, `读全门少了一路输入：${flag.replace(' &&', '')}`).toContain(flag);
+    }
     expect(chip, '徽标不再暴露「第一轮读完了没」，消费方只能继续猜时序').toContain('ready.value = true');
 
     expect(keys, '关闭标记没登记进 storage.session 键表').toContain("BACKUP_NUDGE_DISMISSED: 'backup_nudge_dismissed'");

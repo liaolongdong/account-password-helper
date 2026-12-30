@@ -39,12 +39,26 @@
       >
         {{ t('options.backupNudge.action') }}
       </el-button>
+      <!-- 两档状态各给一个出口，给的力度不同：
+           「从未备份」只给「本次不再提示」——一次都没备过是唯一不可挽回的档位，可以这一次别说，
+           但不该由这条横幅顺手把以后也关掉；
+           「改过没备」给的是延后 {days} 天——同一句话在同一次开机里被关掉、下次打开又原样出现，
+           正是用户反馈的「太频繁」，所以这个按钮必须说到做到（落盘，刷新与重开浏览器都算）。 -->
       <el-button
+        v-if="state === 'never'"
         link
         size="small"
         @click="$emit('dismiss')"
       >
         {{ t('options.backupNudge.dismiss') }}
+      </el-button>
+      <el-button
+        v-else
+        link
+        size="small"
+        @click="$emit('snooze')"
+      >
+        {{ t('options.backupNudge.snooze', { days: BACKUP_NUDGE_SNOOZE_DAYS }) }}
       </el-button>
     </div>
   </section>
@@ -57,13 +71,15 @@ import { useI18n } from '@/utils/i18n';
 import type { BackupVaultKind } from '@/utils/backup/changeDetection';
 import { BACKUP_FILE_OF_VAULT } from '@/utils/backup/changeDetection';
 import { vaultLabelOf } from '@/utils/backup/backupStateText';
+import { BACKUP_NUDGE_SNOOZE_DAYS } from '@/utils/storage/backupReminder';
 
 /**
  * 会话内备份轻提醒（R1）
  *
- * 纯展示：什么时候出现由调用方按「徽标档位 + 本次会话是否真的改过数据」决定，
- * 关闭记在本次浏览器会话的内存里（`chrome.storage.session`，关浏览器即清）——刷新与
- * 重开管理页都不会把同一条提醒再推一遍，同时不新增落盘键、不加闹钟与桌面通知。
+ * 纯展示：什么时候出现由调用方按「徽标档位 + 本次会话是否真的改过数据 + 用户选的提醒节奏」
+ * 决定（判据在 `utils/backup/changeDetection`，节奏与延后落在
+ * `chrome.storage.local`，见 `utils/storage/backupReminder`），本组件只负责说出来，
+ * 并按档位给出力度不同的出口。刷新与重开管理页都不会把同一条提醒再推一遍。
  * 与「安全起步清单」互斥出现——清单在场时它已经说了同一件事，不叠第二条横幅。
  * 两库是两份互不覆盖的备份，所以横幅一次只推一份，`otherVault` 用来预告下一份。
  */
@@ -78,9 +94,14 @@ const props = defineProps<{
   otherVault?: BackupVaultKind | null;
 }>();
 
+/**
+ * `dismiss` 只让这一次开机闭嘴（内存），`snooze` 延后若干天（落盘）：两个动作的有效期不同，
+ * 合成一个就没法把按钮文案写诚实。
+ */
 defineEmits<{
   backup: [];
   dismiss: [];
+  snooze: [];
 }>();
 
 const { t } = useI18n();
