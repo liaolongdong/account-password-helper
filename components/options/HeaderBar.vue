@@ -30,22 +30,42 @@
            备份徽标排在最左：它表达的是库的健康（天级），与会话（秒级）分属两种时间尺度，
            放一起时先读更慢变的那个。 -->
       <div class="header-status">
-        <button
+        <!-- 徽标是「两库备份状态」的入口，不再是一个直接执行的按钮：点它开的面板逐行列出
+             哪个库欠着、各该导哪份文件。原先点一下按「最差那档」单路分派，用户点之前不知道
+             会被送去哪里，备完一份也不知道另一份还欠着。 -->
+        <el-popover
           v-if="backupChip.visible"
-          type="button"
-          class="backup-chip"
-          :class="`backup-chip--${backupChip.level}`"
-          :title="backupChipDetail"
-          :aria-label="t('options.header.backupChipAria', { detail: backupChipDetail })"
-          @click="handleBackupChipClick"
+          v-model:visible="backupPanelOpen"
+          trigger="click"
+          placement="bottom-end"
+          :fallback-placements="['bottom-start', 'top-end']"
+          :width="300"
         >
-          <span
-            class="backup-chip__dot"
-            aria-hidden="true"
-          ></span>
-          <el-icon><FolderChecked /></el-icon>
-          <span class="backup-chip__text">{{ backupChipText }}</span>
-        </button>
+          <template #reference>
+            <button
+              type="button"
+              class="backup-chip"
+              :class="backupChipClasses"
+              :title="t('options.header.backupChipTitle')"
+              :aria-label="t('options.header.backupChipAria', { detail: backupChipDetail })"
+            >
+              <span
+                class="backup-chip__dot"
+                aria-hidden="true"
+              ></span>
+              <el-icon><FolderChecked /></el-icon>
+              <span class="backup-chip__text">{{ backupChipText }}</span>
+            </button>
+          </template>
+          <BackupChipPanel
+            :chip="backupChip"
+            :cadence="reminderCadence"
+            :snoozed-until="reminderSnoozeUntil"
+            @action="handleBackupAction"
+            @cadence-change="$emit('reminderCadenceChange', $event)"
+            @resume-snooze="$emit('reminderSnoozeResume')"
+          />
+        </el-popover>
         <button
           v-if="remainingText"
           type="button"
@@ -360,7 +380,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue';
 import {
   Plus,
   Download,
@@ -395,8 +415,10 @@ import {
   EditPen,
 } from '@element-plus/icons-vue';
 import type { HealthGrade } from '@/utils/passwordHealth';
-import type { BackupChipState, BackupVaultChipDetail } from '@/utils/backup/changeDetection';
+import type { BackupChipState, BackupReminderCadence, BackupVaultKind } from '@/utils/backup/changeDetection';
+import { describeBackupChipDetail, describeBackupChipText } from '@/utils/backup/backupStateText';
 import BrandLogo from '@/components/BrandLogo.vue';
+import BackupChipPanel from './BackupChipPanel.vue';
 import { GITHUB_RELEASES_PAGE_URL } from '@/utils/urls';
 import { useI18n } from '@/utils/i18n';
 import { useSessionCountdown } from '@/composables/useSessionCountdown';
@@ -427,6 +449,17 @@ const props = defineProps<{
   healthGrade?: HealthGrade;
   /** 备份徽标状态（档位判据在 `utils/backup/changeDetection` 的纯函数里，本组件只负责呈现） */
   backupChip: BackupChipState;
+  /** 当前横幅提醒节奏：透传给徽标面板的降噪控件，本组件不解释也不落盘它 */
+  reminderCadence: BackupReminderCadence;
+  /** 面板要披露的延后截止（null = 不披露）：同样只是透传，判据在页面层算 */
+  reminderSnoozeUntil: number | null;
+  /**
+   * 本页会话内「备份补齐」的累计次数（由 `useBackupChip` 数出来，初值 0）
+   *
+   * 本组件只看它有没有变大，变大就在徽标上播一次 180ms 的收口动画。用计数而不是布尔量，
+   * 是为了让连续两次导出各自播一次，不必在动画结束后再让上层把状态收回。
+   */
+  backupLandTick: number;
   /** 一键锁定进行中（复用有效期设置里的清除会话链路的加载态） */
   lockLoading?: boolean;
 }>();
@@ -438,6 +471,10 @@ const emit = defineEmits<{
   openHealth: [];
   /** 数据管理菜单项点击 */
   dataCommand: [command: string];
+  /** 徽标面板改了横幅提醒节奏（落盘与判据都在页面层，本组件只把这一步选择交出去） */
+  reminderCadenceChange: [cadence: BackupReminderCadence];
+  /** 徽标面板点了「撤销延后」：本组件同样只交出这一步，不碰存储也不解释它 */
+  reminderSnoozeResume: [];
   /** 安全设置菜单项点击 */
   settingsCommand: [command: string];
   /** 打开偏好设置弹窗 */
@@ -498,15 +535,20 @@ const handleHelpCommand = (command: string): void => {
   }
 };
 
+/** 徽标面板的开合：动作发生后立刻收起，不让面板挡着刚导出的文件与刚打开的库 */
+const backupPanelOpen = ref(false);
+
 /**
- * 备份徽标的出口按「最差的那一库」分派
+ * 备份徽标的出口按「用户点了哪一库」分派
  *
  * 两个库是两份互不覆盖的备份：密码库走「数据管理 → 加密备份导出」（`.aph`），
  * 个人信息库的 `.aphid` 导出只在库内弹窗里。徽标因个人信息库亮红时若仍把点击
  * 送到 `.aph` 导出，用户按提示做完会发现红色纹丝不动——出口必须落在真正欠的那份备份上。
+ * 现在「欠哪份」由面板逐行摆出来，选哪一行由用户定，本组件不再替他猜。
  */
-const handleBackupChipClick = (): void => {
-  if (props.backupChip.worstVault === 'identity') {
+const handleBackupAction = (vault: BackupVaultKind): void => {
+  backupPanelOpen.value = false;
+  if (vault === 'identity') {
     emit('openIdentity');
     return;
   }
@@ -535,52 +577,43 @@ const healthDotColor = computed(() => {
 });
 
 /**
- * 单库档位 → 该库的状态文案
+ * 徽标可见文字与 `aria-label` 明细
  *
- * `stale` 与 `ok` 都带天数，区别在颜色与「未 / 已」两个字的语义，不靠颜色单独表达状态。
+ * 措辞逻辑抽到 `utils/backup/backupStateText`：面板要逐行念同一个状态，徽标要点最坏那档，
+ * 两处各写一遍「档位怎么念」迟早漂移成两种说法。这里只保留「跟着 props 重算」这一层。
  */
-const vaultStateText = (detail: BackupVaultChipDetail): string => {
-  switch (detail.verdict) {
-    case 'never':
-      return t('options.header.backupChipNever');
-    case 'pending':
-      return t('options.header.backupChipPending');
-    case 'stale':
-      return t('options.header.backupChipStale', { days: detail.ageDays ?? 0 });
-    case 'ok':
-      return (detail.ageDays ?? 0) <= 0
-        ? t('options.header.backupChipToday')
-        : t('options.header.backupChipDays', { days: detail.ageDays ?? 0 });
-    default:
-      return t('options.header.backupChipEmpty');
-  }
-};
+const backupChipText = computed(() => describeBackupChipText(props.backupChip));
+const backupChipDetail = computed(() => describeBackupChipDetail(props.backupChip));
 
-/** 徽标可见文字：取最差库的状态 */
-const backupChipText = computed(() => {
-  const chip = props.backupChip;
-  const state = vaultStateText(chip.perVault[chip.worstVault]);
-  // 最差库不是默认被读到的「密码库」时才补库名标签——否则「个人信息库从未备份」
-  // 会被读成整库都没备份，而反过来一库绿一库红时，徽标也必须说清红在哪。
-  if (chip.worstVault === 'identity' && chip.perVault.identity.verdict !== chip.perVault.passwords.verdict) {
-    return `${t('options.header.backupChipIdentityTag')} · ${state}`;
-  }
-  return state;
-});
+/**
+ * 备份补齐那一刻的「落袋」反馈
+ *
+ * 用户按下导出、看到浏览器存下文件、再回到这一页，徽标已经从红/橙翻成绿——但状态灯那 6px
+ * 的色相变化很容易被漏看，而「刚刚发生了什么」正是这次操作唯一想要的确认。所以给它一次
+ * 180ms 的收口动画（轻微放大 + 一圈绿色涟漪散掉），演完自己摘掉类，不留下任何常驻状态。
+ * 时长压在 200ms 以内：超过这个量级，动效就从「确认」变成页面在抢注意力。
+ */
+const isSettling = ref(false);
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** 徽标 `title` 与 `aria-label`：两库各自陈述，空库也写出来，不让徽标替它报平安 */
-const backupChipDetail = computed(() =>
-  [
-    t('options.header.backupChipVaultState', {
-      vault: t('options.header.backupChipPasswordsLabel'),
-      state: vaultStateText(props.backupChip.perVault.passwords),
-    }),
-    t('options.header.backupChipVaultState', {
-      vault: t('options.header.backupChipIdentityLabel'),
-      state: vaultStateText(props.backupChip.perVault.identity),
-    }),
-  ].join(' · '),
+watch(
+  () => props.backupLandTick,
+  (tick, previous) => {
+    if (tick <= previous) return;
+    clearTimeout(settleTimer);
+    isSettling.value = true;
+    settleTimer = setTimeout(() => {
+      isSettling.value = false;
+    }, 200);
+  },
 );
+
+onScopeDispose(() => clearTimeout(settleTimer));
+
+const backupChipClasses = computed(() => [
+  `backup-chip--${props.backupChip.level}`,
+  { 'backup-chip--settled': isSettling.value },
+]);
 </script>
 
 <style scoped>
@@ -619,7 +652,7 @@ const backupChipDetail = computed(() =>
   min-width: 0;
 }
 
-/* 备份徽标：与会话徽标同族的半透明 chip，四档颜色由 level 类名切换。
+/* 备份徽标：与会话徽标同族的半透明 chip，四档共一枚底色，档位全部落在左侧状态灯上。
    与会话徽标的关键差别是**不脉冲**——它表达的是天级状态，常驻动画只会变成噪音；
    只有 `critical`（从未备份）允许一次轻呼吸，且随 reduced-motion 关闭。
    档位同时改文字（从未备份 / 待备份 / N 天未备份 / N 天前已备份），颜色不是唯一通道。 */
@@ -668,11 +701,18 @@ const backupChipDetail = computed(() =>
   font-variant-numeric: tabular-nums;
 }
 
-/* 状态灯三档色。取值全部来自本文件既有先例，不新造调色板：
+/* 状态灯四档。取值全部来自本文件既有先例，不新造调色板：
    - `ok` 绿用会话徽标状态灯的 #86efac（同一枚半透明蓝底 chip 上，#67c23a 那种中绿会被
      背景吃掉、和紧邻的会话绿灯明显不同族）；
    - `warning` 橙保留 #e6a23c 但加一圈体检圆点同款的白色描边，让它在渐变蓝上分得开；
-   - `urgent` / `critical` 直接把整枚 chip 换成橙底 / 红底，状态灯转为纯白点。 */
+   - `urgent` / `critical` 用 #f56c6c，靠「尺寸 + 描边浓度 + 呼吸」往上加一级。
+
+   徽标底色原本是 urgent 橙底、critical 红底，用户反馈「提醒太频繁」里就包含这块一直在喊的
+   告警色——头部同时挂着会话倒计时和锁定按钮，一枚 32px 高的实心橙/红色块会把整行读成「出事了」。
+   改成中性底 + 状态灯告警（与安全体检那颗圆点同一套语言）后，档位仍可一眼读出，因为色相这次落在
+   真正有意义的那条线上：琥珀=期间没改过、没有新数据要丢（stale），红=有东西正冒着丢失的风险
+   （pending / never），与 changeDetection 的 isVerdictOwedNow 同一判据；urgent 与 critical 之间
+   再叠尺寸、外环与呼吸，唯一的动态通道只留给「完全没有退路」这一档。 */
 .backup-chip__dot {
   width: 6px;
   height: 6px;
@@ -686,59 +726,77 @@ const backupChipDetail = computed(() =>
   box-shadow: 0 0 0 2px rgb(255 255 255 / 35%);
 }
 
-/* 紧迫与危急两档改整枚 chip 的底色，必须写在 `--warning` 之后以覆盖同名属性 */
-.backup-chip--urgent {
-  color: #fff;
-  background: rgb(230 162 60 / 85%);
-  border-color: rgb(255 255 255 / 45%);
-}
-
-/* hover 不得冲掉档位色。
-   `.backup-chip:hover` 是 (0,2,0)，高于 `.backup-chip--urgent` 的 (0,1,0)，所以原先一悬停，
-   橙/红底就被换成 22% 半透明白——「待备份」变浅蓝，状态只剩文字在表达。
-   这两条与基础 hover 同特异性，靠「写在档位规则之后」由源码顺序取胜：hover 只提亮边框，
-   底色保持本档并略微加实，投影仍由基础 hover 提供（这里不声明即不覆盖）。 */
-.backup-chip--urgent:hover {
-  background: rgb(230 162 60 / 95%);
-  border-color: rgb(255 255 255 / 60%);
-}
-
-.backup-chip--critical:hover {
-  background: rgb(245 108 108 / 95%);
-  border-color: rgb(255 255 255 / 60%);
-}
-
 .backup-chip--urgent .backup-chip__dot {
-  background: #fff;
-  box-shadow: none;
-}
-
-.backup-chip--critical {
-  color: #fff;
-  background: rgb(245 108 108 / 85%);
-  border-color: rgb(255 255 255 / 45%);
-  animation: backup-chip-breathe 3s ease-in-out infinite;
+  width: 7px;
+  height: 7px;
+  background: #f56c6c;
+  box-shadow: 0 0 0 2px rgb(255 255 255 / 60%);
 }
 
 .backup-chip--critical .backup-chip__dot {
-  background: #fff;
-  box-shadow: none;
+  width: 8px;
+  height: 8px;
+  background: #f56c6c;
+  box-shadow:
+    0 0 0 2px rgb(255 255 255 / 60%),
+    0 0 0 4px rgb(245 108 108 / 30%);
+  animation: backup-chip-breathe 3s ease-in-out infinite;
 }
 
+/* 呼吸画在点上而不是整枚 chip 上：keyframes 会整条覆盖 box-shadow，所以白色描边与静止时那圈
+   淡红外环都必须在每一帧里重写一遍，否则动画一开始就把静止态吃掉。外环静止时也在，
+   是为了 reduced-motion 下 urgent 与 critical 仍分得开——只差 1px 尺寸太弱，不能当唯一通道。 */
 @keyframes backup-chip-breathe {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgb(245 108 108 / 35%);
+    box-shadow:
+      0 0 0 2px rgb(255 255 255 / 60%),
+      0 0 0 4px rgb(245 108 108 / 30%);
   }
 
   50% {
-    box-shadow: 0 0 0 5px rgb(245 108 108 / 0%);
+    box-shadow:
+      0 0 0 2px rgb(255 255 255 / 60%),
+      0 0 0 6px rgb(245 108 108 / 0%);
   }
 }
 
+/* 备份补齐那一刻的一次性收口反馈（触发条件见 `backupLandTick`）。
+   涟漪用 `ok` 状态灯那支 #86efac，与翻绿后的灯同色——演的是「这一行现在安全了」，
+   不该引入第三种颜色。keyframes 会整条覆盖 box-shadow，动画期间 hover 的阴影让位，
+   演完类摘掉即恢复；位移只到 1.035，徽标不会在头部跳出一个可见的尺度差。 */
+.backup-chip--settled {
+  animation: backup-chip-settle 180ms ease-out;
+}
+
+/* 顺序是硬的：上面那条必须写在下面这个 reduced-motion 块之前。两条同特异度，
+   后写的赢——反过来放就会让「关掉动效」形同虚设，而 stylelint 与单测都看不见这件事，
+   只有 computed 读数能（e2e/backup-chip-signal.spec.ts 的落袋用例）。 */
 @media (prefers-reduced-motion: reduce) {
-  .backup-chip--critical {
+  .backup-chip--critical .backup-chip__dot {
     animation: none;
+  }
+
+  /* 落袋动画整条撤掉：状态灯由红/橙翻到绿本身就是结果反馈，动画只是让它更容易被看见。 */
+  .backup-chip--settled {
+    animation: none;
+  }
+}
+
+@keyframes backup-chip-settle {
+  0% {
+    box-shadow: 0 0 0 0 rgb(134 239 172 / 55%);
+    transform: scale(1);
+  }
+
+  40% {
+    box-shadow: 0 0 0 5px rgb(134 239 172 / 24%);
+    transform: scale(1.035);
+  }
+
+  100% {
+    box-shadow: 0 0 0 11px rgb(134 239 172 / 0%);
+    transform: scale(1);
   }
 }
 

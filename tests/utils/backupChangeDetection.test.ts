@@ -18,9 +18,10 @@ import {
   isBackupRelevantIdentityChange,
   isBackupRelevantPasswordChange,
   decideBackupNudge,
+  bannerSnoozeDisclosure,
   isKeyRotationBatch,
 } from '@/utils/backup/changeDetection';
-import type { BackupChipState } from '@/utils/backup/changeDetection';
+import type { BackupChipState, BackupNudgeGate, BackupNudgePlan } from '@/utils/backup/changeDetection';
 import { isMetadataOnlyChange } from '@/utils/storage/passwordCrud';
 
 /** 基准时刻（判据只做差值比较，取一个真实量级的毫秒时间戳即可） */
@@ -321,25 +322,62 @@ const chipState = (overrides: Partial<BackupChipState> = {}): BackupChipState =>
   }) as BackupChipState;
 
 describe('decideBackupNudge（会话内轻提醒的出声判据）', () => {
+  /** 默认闸门 = 改造前的行为：不降噪、也没有待生效的延后 */
+  const gate = (overrides: Partial<BackupNudgeGate> = {}): BackupNudgeGate => ({
+    cadence: 'strict',
+    snoozedUntil: null,
+    now: T0,
+    ...overrides,
+  });
+
   it('critical 档直接喊「从未备份」，天数固定 0', () => {
     const plan = decideBackupNudge({
       chip: chipState({ level: 'critical', worstVault: 'identity' }),
       mutatedThisSession: false,
+      reminder: gate(),
     });
     expect(plan).toMatchObject({ state: 'never', days: 0, vault: 'identity' });
+  });
+
+  it('critical 不受降噪闸门约束：安静模式与延后都静默不了「零退路」这一档', () => {
+    const chip = chipState({ level: 'critical', worstVault: 'passwords' });
+    expect(
+      decideBackupNudge({ chip, mutatedThisSession: true, reminder: gate({ cadence: 'bannerOff' }) }),
+      '从未备份被降噪吃掉，等于替用户承担换机 / 误删时丢数据的风险',
+    ).not.toBeNull();
+    expect(
+      decideBackupNudge({ chip, mutatedThisSession: true, reminder: gate({ snoozedUntil: T0 + 600_000 }) }),
+    ).not.toBeNull();
   });
 
   it('urgent 只在本次会话真的改过数据时出声，并带上真实天数', () => {
     const chip = chipState({ level: 'urgent', ageDays: 9 });
     expect(
-      decideBackupNudge({ chip, mutatedThisSession: false }),
+      decideBackupNudge({ chip, mutatedThisSession: false, reminder: gate() }),
       '没改过数据就不该在每次打开管理页时推一次',
     ).toBeNull();
-    expect(decideBackupNudge({ chip, mutatedThisSession: true })).toMatchObject({
+    expect(decideBackupNudge({ chip, mutatedThisSession: true, reminder: gate() })).toMatchObject({
       state: 'stale',
       days: 9,
       vault: 'passwords',
     });
+  });
+
+  it('urgent 被降噪闸门吃掉的两种情形，以及延后到期后自动恢复', () => {
+    const chip = chipState({ level: 'urgent' });
+    expect(
+      decideBackupNudge({ chip, mutatedThisSession: true, reminder: gate({ cadence: 'bannerOff' }) }),
+      '用户选了「不弹横幅」，徽标还在但横幅必须闭嘴',
+    ).toBeNull();
+    expect(
+      decideBackupNudge({ chip, mutatedThisSession: true, reminder: gate({ snoozedUntil: T0 + 1 }) }),
+      '延后未到期就出声，等于没听见用户的「稍后提醒」',
+    ).toBeNull();
+    // 到期即恢复：不需要闹钟或清理任务，下一次打开管理页自然重新评估
+    expect(
+      decideBackupNudge({ chip, mutatedThisSession: true, reminder: gate({ snoozedUntil: T0 - 1 }) }),
+    ).not.toBeNull();
+    expect(decideBackupNudge({ chip, mutatedThisSession: true, reminder: gate({ cadence: 'weekly' }) })).not.toBeNull();
   });
 
   it('另一库只在其档位为 never / pending 时一并点名', () => {
@@ -353,8 +391,11 @@ describe('decideBackupNudge（会话内轻提醒的出声判据）', () => {
         worstVault: 'passwords',
       }),
       mutatedThisSession: false,
+      reminder: gate(),
     });
     expect(owed?.otherVault, 'worst 是密码库时，欠着备份的个人信息库也要提').toBe('identity');
+    // 副行要说「还欠几天」，天数得跟着点名一起交出去，不能让呈现层去猜
+    expect(owed?.otherAgeDays).toBe(3);
 
     const quiet = decideBackupNudge({
       chip: chipState({
@@ -365,11 +406,122 @@ describe('decideBackupNudge（会话内轻提醒的出声判据）', () => {
         },
       }),
       mutatedThisSession: false,
+      reminder: gate(),
     });
-    expect(quiet?.otherVault, '另一库只是「备份已久但没改过」，副句是噪音').toBeNull();
+    expect(quiet?.otherVault, '另一库只是「备份已久但没改过」，副行是噪音').toBeNull();
+    expect(quiet?.otherAgeDays, '没点名的库不得留一个天数让副行误以为有档').toBeNull();
+  });
+
+  /** 副行的措辞要在「从未备份 / N 天未备份 / 待备份」之间选，输入只有这一个天数，所以 null 必须诚实 */
+  it('另一库是 never 档时 otherAgeDays 为 null，让文案换成「从未备份」', () => {
+    const plan = decideBackupNudge({
+      chip: chipState({
+        level: 'critical',
+        perVault: {
+          passwords: { verdict: 'never', ageDays: null },
+          identity: { verdict: 'never', ageDays: null },
+        },
+        worstVault: 'passwords',
+      }),
+      mutatedThisSession: false,
+      reminder: gate(),
+    });
+    expect(plan?.otherVault).toBe('identity');
+    expect(plan?.otherAgeDays).toBeNull();
+  });
+
+  it('urgent 档同样带出另一库的天数，供副行与标题各说各的库', () => {
+    const plan = decideBackupNudge({
+      chip: chipState({
+        level: 'urgent',
+        ageDays: 65,
+        worstVault: 'identity',
+        perVault: {
+          passwords: { verdict: 'pending', ageDays: 40 },
+          identity: { verdict: 'pending', ageDays: 65 },
+        },
+      }),
+      mutatedThisSession: true,
+      reminder: gate(),
+    });
+    expect(plan).toMatchObject({
+      state: 'stale',
+      days: 65,
+      vault: 'identity',
+      otherVault: 'passwords',
+      otherAgeDays: 40,
+    });
   });
 
   it('徽标不可见（两库皆空）时不提', () => {
-    expect(decideBackupNudge({ chip: chipState({ visible: false }), mutatedThisSession: true })).toBeNull();
+    expect(
+      decideBackupNudge({ chip: chipState({ visible: false }), mutatedThisSession: true, reminder: gate() }),
+    ).toBeNull();
+  });
+});
+
+describe('bannerSnoozeDisclosure（面板那句「安静到哪天」的披露判据）', () => {
+  const gate = (overrides: Partial<BackupNudgeGate> = {}): BackupNudgeGate => ({
+    cadence: 'strict',
+    snoozedUntil: null,
+    now: T0,
+    ...overrides,
+  });
+  const plan = (overrides: Partial<BackupNudgePlan> = {}): BackupNudgePlan => ({
+    state: 'stale',
+    days: 3,
+    vault: 'passwords',
+    otherVault: null,
+    otherAgeDays: null,
+    ...overrides,
+  });
+
+  it('「每次改动」档 + 未到期的延后 → 交出截止，供面板回显并给一步撤销', () => {
+    expect(bannerSnoozeDisclosure(null, gate({ snoozedUntil: T0 + 600_000 }))).toBe(T0 + 600_000);
+  });
+
+  it('没有延后、或延后已到期 → 不披露', () => {
+    expect(bannerSnoozeDisclosure(null, gate())).toBeNull();
+    // 到期即让位：横幅下一拍会自己回来，此时留一行「安静到昨天」是在描述一个已经过去的状态
+    expect(bannerSnoozeDisclosure(null, gate({ snoozedUntil: T0 - 1 }))).toBeNull();
+    expect(bannerSnoozeDisclosure(null, gate({ snoozedUntil: T0 }))).toBeNull();
+  });
+
+  it('另外两档不披露：控件自己解释了为什么不弹，weekly 的延后也非用户所点', () => {
+    for (const cadence of ['weekly', 'bannerOff'] as const) {
+      expect(
+        bannerSnoozeDisclosure(null, gate({ cadence, snoozedUntil: T0 + 600_000 })),
+        `${cadence} 档下这行字会和一个当场失效的撤销按钮一起出现`,
+      ).toBeNull();
+    }
+  });
+
+  it('横幅此刻正响 → 绝不披露：`never` 不吃静默，同行那句「安静到 X 日」是假话', () => {
+    const live = gate({ snoozedUntil: T0 + 600_000 });
+    expect(
+      bannerSnoozeDisclosure(plan({ state: 'never', days: 0 }), live),
+      '「从未备份」横幅与「安静到 X 日」同屏出现，等于当着用户的面撒谎',
+    ).toBeNull();
+    expect(bannerSnoozeDisclosure(plan(), live)).toBeNull();
+  });
+
+  it('与 decideBackupNudge 口径互斥：披露非空的每一拍横幅必不出声，反之亦然', () => {
+    const live = gate({ snoozedUntil: T0 + 600_000 });
+    // 改过没备（urgent）被延后吃掉 → 该披露
+    const silenced = decideBackupNudge({
+      chip: chipState({ level: 'urgent' }),
+      mutatedThisSession: true,
+      reminder: live,
+    });
+    expect(silenced).toBeNull();
+    expect(bannerSnoozeDisclosure(silenced, live)).not.toBeNull();
+    // 从未备份（critical）不吃静默 → 横幅响，披露必须让位
+    const sounding = decideBackupNudge({
+      chip: chipState({ level: 'critical' }),
+      mutatedThisSession: false,
+      reminder: live,
+    });
+    expect(sounding, 'critical 被延后挡掉是另一条既有不变量，此处顺带守住').not.toBeNull();
+    expect(bannerSnoozeDisclosure(sounding, live)).toBeNull();
   });
 });

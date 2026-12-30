@@ -227,6 +227,27 @@ export function hasPendingIdentityBackup(input: IdentityBackupPendingInput): boo
 const DAY_MS = 86_400_000;
 
 /**
+ * 徽标与轻提醒点名的库
+ *
+ * 抽出别名前，`'passwords' | 'identity'` 在本模块与消费方各写了六七遍。它看起来只是书写便利，
+ * 真正的问题是扩库：加第三份数据域时，字面量联合要逐处改，漏掉的那处**类型仍然通过**
+ * （两处都是同名字面量的子集），只在运行时把用户送去备错文件。
+ */
+export type BackupVaultKind = 'passwords' | 'identity';
+
+/**
+ * 库 → 备份文件形态（唯一一份映射）
+ *
+ * 两个库是两份互不覆盖的备份：`.aph` 走「数据管理 → 加密备份导出」，`.aphid` 只在个人信息库
+ * 弹窗里导出。提醒文案必须点名用户即将拿到的那个文件名，否则「导出了备份」与「备份里有没有
+ * 这份数据」在用户眼里是一回事。横幅与徽标面板都从这里取，各写一遍三元迟早漂移成一个假承诺。
+ */
+export const BACKUP_FILE_OF_VAULT: Record<BackupVaultKind, string> = {
+  passwords: '.aph',
+  identity: '.aphid',
+};
+
+/**
  * 徽标档位：严重度只由「有没有备份」与「备份后是否又改过」决定
  *
  * 档位刻意只到三档有色 + 一档隐藏，**不做「超过 2×下限再升红」**：红色在本仓已被
@@ -264,7 +285,7 @@ export interface BackupChipState {
   /** 徽标档位，取两库里最严重的一档 */
   level: BackupChipLevel;
   /** 决定档位的那一库，供文案与 `aria-label` 指明范围 */
-  worstVault: 'passwords' | 'identity';
+  worstVault: BackupVaultKind;
   /** 两库各自档位与天数，供 tooltip / `aria-label` 分行陈述，不让徽标替两个库撒一个统一的谎 */
   perVault: { passwords: BackupVaultChipDetail; identity: BackupVaultChipDetail };
   /** 距最差库上次备份的整天数；从未备份时为 null */
@@ -289,9 +310,74 @@ export interface BackupNudgePlan {
   /** `never` = 一次都没导出过已验证备份；`stale` = 改过数据但没备份 */
   state: 'never' | 'stale';
   days: number;
-  vault: 'passwords' | 'identity';
+  vault: BackupVaultKind;
   /** 另一库此刻同样欠着备份时一并点名；不需要提及时为 null */
-  otherVault: 'passwords' | 'identity' | null;
+  otherVault: BackupVaultKind | null;
+  /**
+   * 那一库距上次成功备份的整天数，供横幅把「还欠几天」念进行里；它属于 `never` 档时为
+   * null（那时无天数可念，措辞得换成「从未备份」）。与 `otherVault` 同步为 null，
+   * 免得呈现层再猜一次「点了名却没给天数」到底是哪一档。
+   */
+  otherAgeDays: number | null;
+}
+
+/**
+ * 横幅提醒节奏（用户可选，默认 `strict` = 改造前的既有行为）
+ *
+ * 只约束「会话内轻提醒横幅」，**不约束头部徽标**：徽标是常驻状态、不占注意力，
+ * 降噪降的是打扰而不是信息。判据与呈现分层，档位算多少就是多少，这里只管出声频率。
+ */
+export type BackupReminderCadence = 'strict' | 'weekly' | 'bannerOff';
+
+/** 横幅的降噪闸门输入 */
+export interface BackupNudgeGate {
+  /** 用户选的提醒节奏 */
+  cadence: BackupReminderCadence;
+  /** 延后截止：到点前不再自动弹横幅；null 表示没有待生效的延后 */
+  snoozedUntil: number | null;
+  /** 当前时间（由调用方注入，便于测试） */
+  now: number;
+}
+
+/**
+ * 降噪闸门是否吃掉这一次出声
+ *
+ * `bannerOff` 直接静默；其余档位只在延后未到期时静默。到期后自动恢复，不需要闹钟或清理
+ * 任务——这条判据只在管理页打开时被读一次，代价是一次 `storage.local.get`。
+ */
+export function isSilencedByNudgeGate({ cadence, snoozedUntil, now }: BackupNudgeGate): boolean {
+  if (cadence === 'bannerOff') return true;
+  return snoozedUntil !== null && snoozedUntil > now;
+}
+
+/**
+ * 面板上需要单独披露的延后截止：只在「节奏说的是每次改动、横幅此刻确实安静」时非空
+ *
+ * 手动延后与 `weekly` 的自动静默共用 `snoozedUntil` 一个字段（见
+ * `utils/storage/backupReminder`），于是点完「7 天内不再提示」之后，面板底部的单选控件仍然
+ * 高亮在「每次改动」上——界面在说自己很吵，实际一声不吭，而且屏上没有任何地方能反悔。
+ * 本函数把那段隐藏的静默期交出去，供面板写出「安静到哪天」并给一枚撤销入口。
+ *
+ * 只在 `strict` 档披露，另外两档刻意不披露：`weekly` / `bannerOff` 的控件本身已经解释了
+ * 「现在为什么不弹」，再补一句就成了面板里的第三行状态；而 `weekly` 档下撤销延后会在横幅
+ * 下次出现时被自动静默立刻写回来，给一个当场失效的按钮比不给更糟。`strict` 档的自动静默
+ * 时长是 `null`，所以这里的非值一定出自用户自己点的那枚「7 天内不再提示」，措辞可以放心地
+ * 指向他这一次操作。
+ *
+ * 横幅此刻正在响时一律不披露：`never` 那一档不吃静默（见 `decideBackupNudge`），所以「从未备份」
+ * 的横幅会照常出现在同一屏上，此时说一句「横幅安静到 X 日」是句当着用户面的假话。把已经算好的
+ * 出声结果作为条件接进来，回显与横幅就不可能各判一次——这条判据若只写在页面层，漂移只会由人眼发现。
+ *
+ * @param nudge 同一拍 `decideBackupNudge` 的结果，非空表示横幅此刻正显示着
+ * @param gate 与静默门同一份输入：用户选的节奏 + 延后截止 + 当前时间
+ * @returns 仍在生效、且此刻确实正在起作用的延后截止时间戳；无需披露时为 null
+ */
+export function bannerSnoozeDisclosure(
+  nudge: BackupNudgePlan | null,
+  { cadence, snoozedUntil, now }: BackupNudgeGate,
+): number | null {
+  if (cadence !== 'strict' || nudge !== null) return null;
+  return snoozedUntil !== null && snoozedUntil > now ? snoozedUntil : null;
 }
 
 /**
@@ -302,27 +388,41 @@ export interface BackupNudgePlan {
  *   没有 `mutatedThisSession` 这一条，「待备份」档会在每次打开管理页时都推一次，
  *   因为档位可能只是上个月那次改动一直没备份——提醒就此变成噪音。
  *
+ * **降噪闸门只吃 `urgent`，永不静默 `critical`**：`weekly` 与 `bannerOff` 治的是
+ * 「改过没备」被反复重申（用户反馈的「太频繁」），而「从未备份」是唯一不可挽回的档位——
+ * 换机或误删时没有任何退路，替用户把它藏起来不是降噪，是替他承担丢数据的风险。
+ * 该档的会话级「本次不再提示」仍然可用，所以真要一次性关掉也做得到。
+ *
  * 另一库只认 `never` / `pending`（与横幅自己够格出现的两档同口径）：
- * `stale`（备份已久但期间没改过）没有新数据要丢，副句成了噪音；`hidden`（空库）与 `ok` 更不该提。
- * 备完第一份后档位重算、`worstVault` 翻过去，横幅会自然接手第二份，不必在此并列两条。
+ * `stale`（备份已久但期间没改过）没有新数据要丢，副行成了噪音；`hidden`（空库）与 `ok` 更不该提。
+ * 备完第一份后档位重算、`worstVault` 翻过去，横幅会自然接手第二份。副行因此只是把「下一份是谁、
+ * 还欠几天、导哪个文件」摆成一个可直接点的入口，不替用户决定先备哪一份。
  *
  * @param chip 徽标已算好的状态（同一份判据的呈现层，不重复计算）
  * @param mutatedThisSession 本会话内是否真的落盘过与备份相关的变更
+ * @param reminder 降噪闸门（用户选的节奏 + 延后截止）
  * @returns 要提示的内容；不需要提示时为 null
  */
 export function decideBackupNudge({
   chip,
   mutatedThisSession,
+  reminder,
 }: {
   chip: BackupChipState;
   mutatedThisSession: boolean;
+  reminder: BackupNudgeGate;
 }): BackupNudgePlan | null {
   if (!chip.visible) return null;
   const other = chip.worstVault === 'identity' ? 'passwords' : 'identity';
-  const otherVault = isVerdictOwedNow(chip.perVault[other].verdict) ? other : null;
-  if (chip.level === 'critical') return { state: 'never', days: 0, vault: chip.worstVault, otherVault };
+  const otherOwed = isVerdictOwedNow(chip.perVault[other].verdict);
+  const otherVault = otherOwed ? other : null;
+  // 天数直接取徽标已算好的那一份，不在这里重算：横幅要说「另一库还欠几天」，
+  // 而 `ageDays` 早就是判据的中间量，只是原先没往下传。
+  const otherAgeDays = otherOwed ? chip.perVault[other].ageDays : null;
+  if (chip.level === 'critical') return { state: 'never', days: 0, vault: chip.worstVault, otherVault, otherAgeDays };
   if (chip.level === 'urgent' && mutatedThisSession) {
-    return { state: 'stale', days: chip.ageDays ?? 0, vault: chip.worstVault, otherVault };
+    if (isSilencedByNudgeGate(reminder)) return null;
+    return { state: 'stale', days: chip.ageDays ?? 0, vault: chip.worstVault, otherVault, otherAgeDays };
   }
   return null;
 }
@@ -351,6 +451,20 @@ const VERDICT_TO_LEVEL: Record<Exclude<BackupVaultVerdict, 'hidden'>, BackupChip
   pending: 'urgent',
   never: 'critical',
 };
+
+/**
+ * 单库档位 → 颜色档（供徽标面板逐行着色）
+ *
+ * 不另起一张表：徽标整体取最差档、面板逐行取各自档，两处必须是同一份映射，否则
+ * 「徽标红、面板那行却绿」这种自相矛盾的显示没有测试能发现。`hidden`（空库）不着色，
+ * 由调用方决定该行怎么弱化。
+ *
+ * @param verdict 单个库的备份档位
+ * @returns 对应颜色档；空库为 null
+ */
+export function backupLevelOfVerdict(verdict: BackupVaultVerdict): BackupChipLevel | null {
+  return verdict === 'hidden' ? null : VERDICT_TO_LEVEL[verdict];
+}
 
 /**
  * 该档是否「现在就该催用户去备份」
@@ -409,7 +523,7 @@ export function decideBackupChipState(input: {
     (identitySeverity === passwordSeverity &&
       (input.identity.lastBackupAt ?? Number.POSITIVE_INFINITY) <
         (input.passwords.lastBackupAt ?? Number.POSITIVE_INFINITY));
-  const worstVault: 'passwords' | 'identity' = identityIsWorst ? 'identity' : 'passwords';
+  const worstVault: BackupVaultKind = identityIsWorst ? 'identity' : 'passwords';
   const worstVerdict = identityIsWorst ? identity : passwords;
   const worstBackupAt = (identityIsWorst ? input.identity : input.passwords).lastBackupAt;
 

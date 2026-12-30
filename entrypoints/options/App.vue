@@ -54,6 +54,9 @@
         :health-score="passwords.length ? healthReport.score : undefined"
         :health-grade="passwords.length ? healthReport.grade : undefined"
         :backup-chip="backupChip"
+        :backup-land-tick="backupLandTick"
+        :reminder-cadence="backupReminder.cadence"
+        :reminder-snooze-until="bannerSnoozeUntil"
         :lock-loading="clearSessionLoading"
         @add-password="openAddDialogWithActiveTab"
         @open-health="openHealthDialog"
@@ -62,6 +65,8 @@
         @open-identity="openIdentityVaultWithVerify()"
         @open-shortcuts="showShortcutDialog = true"
         @data-command="handleDataCommand"
+        @reminder-cadence-change="handleReminderCadenceChange"
+        @reminder-snooze-resume="handleBackupNudgeResume"
         @settings-command="handleSettingsCommand"
         @open-personalization="openPersonalizationDialog"
         @open-tour="replayTour"
@@ -103,7 +108,8 @@
       />
 
       <!-- 会话内备份轻提醒：从未备份，或本次会话刚改过数据且尚未备份时出一次，
-           关掉之后本次浏览器会话内不再出现（刷新也算）；清单在场时不叠第二条横幅
+           关掉之后本次浏览器会话内不再出现（刷新也算）；「改过没备」这一档还受用户选的
+           提醒节奏与延后截止约束（从未备份不受约束），清单在场时不叠第二条横幅
            （判据见上方 backupNudge 计算属性）。
            进出场套一层 0fr↔1fr 的 grid 壳：卡片高度由内容决定，`auto` 不可插值，没有这层壳，
            淡出结束后下方内容会整块往上跳一次——那比「没有动画」更扎眼。 -->
@@ -117,8 +123,10 @@
             :days="backupNudge.days"
             :vault="backupNudge.vault"
             :other-vault="backupNudgeOtherVault"
+            :other-age-days="backupNudgeOtherAgeDays"
             @backup="handleBackupNudgeAction"
             @dismiss="handleBackupNudgeDismiss"
+            @snooze="handleBackupNudgeSnooze"
           />
         </div>
       </Transition>
@@ -488,8 +496,18 @@ import { findDuplicateIdentity } from '@/utils/identity/dedup';
 import { MAX_IDENTITIES } from '@/utils/identity/constants';
 import { getIdentityCrudErrorCode } from '@/utils/storage/identityCrud';
 import { exportEncryptedBackup } from '@/utils/backupExport';
-import { decideBackupNudge } from '@/utils/backup/changeDetection';
+import { bannerSnoozeDisclosure, decideBackupNudge } from '@/utils/backup/changeDetection';
+import type { BackupReminderCadence, BackupVaultKind } from '@/utils/backup/changeDetection';
 import { readBackupNudgeDismissed, writeBackupNudgeDismissed } from '@/utils/backup/nudgeDismissal';
+import {
+  AUTO_SILENCE_MS_OF_CADENCE,
+  BACKUP_NUDGE_SNOOZE_MS,
+  getBackupReminderState,
+  resumeBackupNudge,
+  setBackupReminderCadence,
+  snoozeBackupNudge,
+} from '@/utils/storage/backupReminder';
+import type { BackupReminderState } from '@/utils/storage/backupReminder';
 import { promptAndVerifyMasterPassword } from '@/utils/masterPasswordVerify';
 import { shouldVerifyIdentityVault } from '@/utils/identityVaultAccess';
 import {
@@ -750,7 +768,22 @@ const {
   ready: backupChipReady,
   setPasswordCount,
   mutatedThisSession,
+  // 起别名再传给 HeaderBar：`pnpm typecheck` 不解析 SFC，解构写错键名不会报错，
+  // 只会在运行时把 undefined 传下去，落袋动画就此静默失效。键名由 tests/architecture/backupChipWiring.test.ts 钉住。
+  landTick: backupLandTick,
+  firstBackupEver,
 } = useBackupChip();
+
+/**
+ * 这台机器上第一次备份完成时补一句话
+ *
+ * 徽标翻绿是「状态」，但第一次拿到备份的那位用户还不知道手里那份文件意味着什么：
+ * 它此刻躺在下载目录里，和库在同一块盘上。只说一次（`firstBackupEver` 一次性置位，
+ * 之后不再进这条分支），高频改动的老用户不会被同一条建议反复唠叨。
+ */
+watch(firstBackupEver, landed => {
+  if (landed) ElMessage.success(t('options.backupChip.firstBackupToast'));
+});
 
 /** 加密备份导出 */
 const handleEncryptedBackupExport = async () => {
@@ -1385,19 +1418,34 @@ const showActivationChecklist = computed(
  * - `critical`：一次都没通过自检导出过（换机 / 重装 / 误删时零退路），清单不在场时持续提示；
  * - `urgent` + 本次页面会话内确实发生过变更：即用户「刚添加 / 刚改完密码」这个时间点。
  *
- * **三路输入读全之前不出声**（`backupNudgeInputsReady`）：条目数在列表到手那一刻就有，而备份
- * 时间戳、清单状态与上一次的关闭标记都还要各读一次。任何一路没到位，档位都是临时的——
+ * **四路输入读全之前不出声**（`backupNudgeInputsReady`）：条目数在列表到手那一刻就有，而备份
+ * 时间戳、清单状态、上一次的关闭标记与用户选的提醒节奏都还要各读一次。任何一路没到位，档位都是临时的——
  * 时间戳没读到时算成「从未备份」，清单状态没读到时互斥判断形同不存在，关闭标记没读到时
  * 刚关掉的那条会再画一次。用户看到的就是「每次刷新都闪一下再消失」。
  *
  * 关闭记在本次浏览器会话的内存里（`chrome.storage.session`，关浏览器即清、不落盘、
  * 不加闹钟与桌面通知），所以刷新与重开管理页都不会把同一条提醒再推一遍；
  * 与「安全起步清单」互斥：清单在场时它已经把备份列为待办之一。
+ *
+ * 「7 天内不再提示」与「横幅提醒节奏」是另一套东西——它们必须活过这次开机，因此落
+ * `chrome.storage.local`（`utils/storage/backupReminder`）。本文件只负责把这些输入凑齐交给
+ * `decideBackupNudge`，判据与静默规则都不写在这里，避免同一套「该不该出声」在两层各存一份。
  */
 const backupNudgeDismissed = ref(false);
 const backupNudgeDismissalRead = ref(false);
+
+/**
+ * 用户的提醒节奏与待生效的静默截止
+ *
+ * 初值即默认档（`strict`），读取完成前 `backupNudgeInputsReady` 为 false，横幅不会用这份
+ * 占位值出声——它只保证面板里的单选控件有个合法初值。
+ */
+const backupReminder = ref<BackupReminderState>({ cadence: 'strict', snoozedUntil: null });
+const backupReminderRead = ref(false);
+
 const backupNudgeInputsReady = computed(
-  () => backupChipReady.value && activationStateReady.value && backupNudgeDismissalRead.value,
+  () =>
+    backupChipReady.value && activationStateReady.value && backupNudgeDismissalRead.value && backupReminderRead.value,
 );
 const backupNudge = computed(() => {
   if (
@@ -1408,7 +1456,11 @@ const backupNudge = computed(() => {
   ) {
     return null;
   }
-  return decideBackupNudge({ chip: backupChip.value, mutatedThisSession: mutatedThisSession.value });
+  return decideBackupNudge({
+    chip: backupChip.value,
+    mutatedThisSession: mutatedThisSession.value,
+    reminder: { ...backupReminder.value, now: Date.now() },
+  });
 });
 
 /** 关掉本次提醒：内存标记当场翻转（横幅立刻走退场动画），落内存存储只为跨刷新存活 */
@@ -1418,20 +1470,93 @@ const handleBackupNudgeDismiss = (): void => {
 };
 
 /**
+ * 延后 7 天：先改内存让横幅当场退场，再落盘（与 `handleReviewSnooze` 同口径）
+ *
+ * 这里不走 `backupNudgeDismissed`：那条是「本次开机别说」，落 session 存储、关浏览器即清；
+ * 延后说的是「这 7 天别说」，写进 `snoozedUntil` 后由 `decideBackupNudge` 统一判，
+ * 用户点完刷新、重开浏览器都不会被同一条横幅追第二次。
+ */
+const handleBackupNudgeSnooze = (): void => {
+  const until = Date.now() + BACKUP_NUDGE_SNOOZE_MS;
+  backupReminder.value = { ...backupReminder.value, snoozedUntil: until };
+  void snoozeBackupNudge(until);
+};
+
+/**
+ * 切换横幅节奏
+ *
+ * 与手动延后共用同一个 `snoozedUntil` 字段，所以换档时必须一并清掉：`weekly` → `strict`
+ * 的用户刚明确说要更频繁，不能拿上一档留下的静默期把他挡在外面（落盘侧同口径覆盖）。
+ */
+const handleReminderCadenceChange = (cadence: BackupReminderCadence): void => {
+  backupReminder.value = { cadence, snoozedUntil: null };
+  void setBackupReminderCadence(cadence);
+};
+
+/**
+ * 面板要披露的延后截止：只有「每次改动」档配着未到期、且此刻真正生效的静默时才非空
+ *
+ * 手动延后与 `weekly` 的自动静默共用 `snoozedUntil`，所以点完「7 天内不再提示」之后，面板上
+ * 高亮的仍是「每次改动」——屏上说自己很吵、实际一声不吭，而且没有反悔入口。判据放在
+ * `bannerSnoozeDisclosure` 而不是这里：面板与单测要的是同一条规则，写两遍迟早漂移。
+ * 出声结果是它的输入之一：`never` 那一档不吃静默，横幅正在响的时候那句「安静到 X 日」就成了假话。
+ */
+const bannerSnoozeUntil = computed(() =>
+  bannerSnoozeDisclosure(backupNudge.value, { ...backupReminder.value, now: Date.now() }),
+);
+
+/**
+ * 撤销延后：先改内存让横幅当场回来、面板那行当场消失，再落盘
+ *
+ * 与 `handleBackupNudgeSnooze` 是同一步操作的反向，因此同口径：内存先行保证当场有反馈，
+ * 落盘失败最多是被下次启动按存储里的旧值纠正（那行重新出现），不会留下「屏上说安静、
+ * 实际天天弹」这种反方向的谎。这里绝不能用 `setBackupReminderCadence` 代劳——那会顺手把
+ * 用户选好的 `weekly` 改回 `strict`，而他撤销的只是延后。
+ */
+const handleBackupNudgeResume = (): void => {
+  backupReminder.value = { ...backupReminder.value, snoozedUntil: null };
+  void resumeBackupNudge();
+};
+
+/**
+ * `weekly` 档的自动静默：横幅出现过一次之后，本档自己关掉后续
+ *
+ * 只写存储、**不碰内存里的 `backupReminder`**：否则这条 watch 会在横幅刚画出来的同一帧
+ * 把它判成静默，用户看到的就是「闪一下就没了」，而他要的只是「别每次都来」。
+ * `strict` 的自动静默时长是 `null`，也就是默认档下这段代码一次存储写入都不做——
+ * 「默认保持现状」由此可被测试钉死，而不是一句说明。
+ */
+watch(backupNudge, plan => {
+  if (!plan) return;
+  const autoSilenceMs = AUTO_SILENCE_MS_OF_CADENCE[backupReminder.value.cadence];
+  if (autoSilenceMs === null) return;
+  void snoozeBackupNudge(Date.now() + autoSilenceMs);
+});
+
+/**
  * 另一库是否也该被点名
  *
  * 横幅一次只推一份备份（两库是 `.aph` 与 `.aphid` 两份互不覆盖的文件），但用户看不到
  * 「另一库同样欠着」这件事——它原本只藏在徽标 tooltip 里，而此刻注意力在横幅上。
  * 收紧口径与横幅自己一致：只认 `never` / `pending`（也就是横幅自己够格出现的两档）。
- * 另一库是 `stale`（备份已久但期间没改过）时不点名——没有新数据要丢，副句就成了噪音；
+ * 另一库是 `stale`（备份已久但期间没改过）时不点名——没有新数据要丢，副行就成了噪音；
  * 是 `hidden`（空库）或 `ok` 时更不该提。
- * 备完第一份后徽标档位重算、`worstVault` 翻过去，横幅会自然接手第二份，不必在此并列两条。
+ * 备完第一份后徽标档位重算、`worstVault` 翻过去，横幅会自然接手第二份；副行不替用户排先后，
+ * 只是把「下一份是谁、还欠几天」做成一个能直接点的入口，省掉「备完才发现还有另一份」那一次回头。
  */
 const backupNudgeOtherVault = computed(() => backupNudge.value?.otherVault ?? null);
 
-/** 轻提醒的出口与徽标同一套分派：欠哪一份备份，就把用户送到哪一份的导出入口 */
-const handleBackupNudgeAction = (): void => {
-  if (backupNudge.value?.vault === 'identity') {
+/** 副行要说「还欠几天」，天数跟着判据走、不在呈现层重算；`never` 档为 null，由文案换成「从未备份」 */
+const backupNudgeOtherAgeDays = computed(() => backupNudge.value?.otherAgeDays ?? null);
+
+/**
+ * 轻提醒的出口与徽标面板同一套分派：点哪一库的按钮，就把用户送到哪一库的导出入口。
+ * 横幅现在有两枚导出按钮（主句那一库与副行那一库），库名必须由事件带出来——回头读
+ * `backupNudge.vault` 会让副行那枚按钮导出错的文件。两条出口都是既有路径（身份库要复验主密码，
+ * 密码库走菜单同一条 `backupExport`），本组件不碰加密、不碰存储。
+ */
+const handleBackupNudgeAction = (vault: BackupVaultKind): void => {
+  if (vault === 'identity') {
     void openIdentityVaultWithVerify();
     return;
   }
@@ -2250,6 +2375,12 @@ onMounted(async () => {
   void readBackupNudgeDismissed().then(dismissed => {
     backupNudgeDismissed.value = dismissed;
     backupNudgeDismissalRead.value = true;
+  });
+  // 用户选的横幅节奏与待生效的延后截止：读回来之前也不出声，否则已降噪的用户会在每次
+  // 刷新时先被追一条横幅再消失（同一份判据见 `backupNudgeInputsReady`）
+  void getBackupReminderState().then(state => {
+    backupReminder.value = state;
+    backupReminderRead.value = true;
   });
   // 安全起步清单的暂不提醒状态与体检趋势；两项都只读非敏感摘要，失败时降级为未完成
   void loadActivationState();

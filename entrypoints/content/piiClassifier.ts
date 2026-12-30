@@ -1099,9 +1099,15 @@ function isInSearchContainer(el: Element): boolean {
  * 只接受「叶子状」的标签节点。
  * 不限定的话，`重量(kg)` 会一路退到 `<fieldset>` 的聚合文本「收件人姓名电话地址」，
  * 于是整个寄件区里每个空框都被读成姓名框。
+ *
+ * 只有文本与元素两类节点能当标签：注释节点（Vue 3 落空的 `<!--v-if-->`）同样有 textContent，
+ * 却没有 `querySelector`，当元素查子控件会抛 TypeError，把整条聚焦处理打断；它也从来不是可见标签。
  */
-const isLabelish = (n: Node): boolean =>
-  n.nodeType === Node.TEXT_NODE || !(n as Element).querySelector('input, textarea, select');
+const isLabelish = (n: Node): boolean => {
+  if (n.nodeType === Node.TEXT_NODE) return true;
+  if (n.nodeType !== Node.ELEMENT_NODE) return false;
+  return !(n as Element).querySelector('input, textarea, select');
+};
 
 /**
  * 文本长度阈值按文字体系分档：中文 20 字已是很宽的一条 label，

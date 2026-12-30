@@ -53,6 +53,15 @@ describe('信号采集', () => {
     expect(resolvePiiField(el).role).toBeNull();
   });
 
+  it('兄弟退位跨过带文本的注释节点：`<!--v-if-->` 一类占位紧挨着控件时不抛错，照常读到前面的标签', () => {
+    // Vue 3 把落空的 v-if 分支渲染成 `<!--v-if-->`，紧贴在 input 前面。注释节点有 textContent
+    // 却没有 querySelector，旧实现把它当元素查子控件，聚焦即抛 TypeError，整条聚焦处理随之中断
+    const el = inputOf('<div>姓名：<!--v-if--><input name="xm"></div>');
+    expect(() => collectPiiSignals(el)).not.toThrow();
+    expect(collectPiiSignals(el).label).toBe('姓名：');
+    expect(resolvePiiField(el)).toMatchObject({ role: 'name', tier: 'label' });
+  });
+
   it('表格形状退到 `<th>`', () => {
     const el = inputOf('<table><tr><th>姓名</th><td><input name="xm"></td></tr></table>');
     expect(resolvePiiField(el)).toMatchObject({ role: 'name', tier: 'label' });

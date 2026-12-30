@@ -1,6 +1,15 @@
 import { logger } from '@/utils/logger';
 import { CHECKBOX_POSITIVE_KEYWORDS, CHECKBOX_NEGATIVE_KEYWORDS } from '@/entrypoints/content/formSelectors';
 
+/** 「未勾选」语义的状态 class（`un-checked`、`not-selected` 等），先于正向判定排除 */
+const UNCHECKED_STATE_CLASS = /(?:^|[-_])(?:un|not|no)[-_]?(?:checked|selected)$/i;
+
+/** 「已勾选」语义的状态 class：`checked` / `selected` 本身，或以 `-checked`、`--checked`、`_selected` 收尾 */
+const CHECKED_STATE_CLASS = /(?:^|[-_])(?:checked|selected)$/i;
+
+/** 表单控件选择器（判定可视载体是否专属于某一个复选框） */
+const FORM_CONTROL_SELECTOR = 'input, select, textarea, button';
+
 /**
  * 复选框处理器
  * 负责在登录表单中自动勾选协议/记住密码等复选框，
@@ -342,17 +351,42 @@ export class CheckboxHandler {
 
   /**
    * 判断复选框是否处于勾选态
-   * 原生 input 读 checked；role="checkbox" 模拟复选框读 aria-checked
+   * 原生 input 读 checked，并参考其专属可视载体（见 {@link isVisualCarrierChecked}）；
+   * role="checkbox" 模拟复选框读 aria-checked
    * （'true' 与 'mixed' 均视为已勾选：mixed 是不确定态，单击会翻到对侧而非期望的勾选）
    * @param checkbox - 复选框元素
    * @returns 是否已勾选
    */
   private isCheckboxChecked(checkbox: HTMLElement): boolean {
     if (checkbox instanceof HTMLInputElement) {
-      return checkbox.checked;
+      return checkbox.checked || this.isVisualCarrierChecked(checkbox);
     }
     const ariaChecked = checkbox.getAttribute('aria-checked');
     return ariaChecked === 'true' || ariaChecked === 'mixed';
+  }
+
+  /**
+   * 原生复选框的可视载体（关联 label、直接父元素）是否已呈勾选态
+   *
+   * 自定义样式复选框把原生 input 移出视口，由载体的 class 绘制勾选外观。微信公众平台登录页的
+   * 「记住账号」从 cookie 恢复时只给 label 加 `selected`，不同步 input.checked：只看 checked
+   * 会把「已勾选」读成未勾选并发出 click，页面的点击处理随即把它翻回未勾选。
+   * 载体与 input 不一致时按已勾选处理——漏勾只是少一步便利，误点会撤销用户已有的选择。
+   * 载体内还有别的表单控件时（整个表单行、标签页面板）不算它的状态，避免借用无关容器的 class。
+   * @param checkbox - 原生复选框
+   * @returns 专属载体是否带勾选态 class 或 aria-checked="true"
+   */
+  private isVisualCarrierChecked(checkbox: HTMLInputElement): boolean {
+    const carriers: Element[] = Array.from(checkbox.labels ?? []);
+    if (checkbox.parentElement) carriers.push(checkbox.parentElement);
+    return carriers.some(
+      carrier =>
+        Array.from(carrier.querySelectorAll(FORM_CONTROL_SELECTOR)).every(control => control === checkbox) &&
+        (carrier.getAttribute('aria-checked') === 'true' ||
+          Array.from(carrier.classList).some(
+            token => CHECKED_STATE_CLASS.test(token) && !UNCHECKED_STATE_CLASS.test(token),
+          )),
+    );
   }
 
   /**

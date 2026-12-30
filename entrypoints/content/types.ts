@@ -216,6 +216,6 @@ export interface ToggleEntry {
   onClick: () => void;
   /** 布局跟随上一帧的 input/parent 矩形指纹（变化时才重定位；跟随冷启动时被清空） */
   lastRectKey: string;
-  /** 最近一次定位是否锚定 input 右缘（供钥匙图标避让偏移判定） */
-  anchorAtInputRight: boolean;
+  /** 最近一次定位时按钮从 input 右缘向内占去的宽度（px，供钥匙图标避让偏移） */
+  trailingReserve: number;
 }

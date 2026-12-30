@@ -50,6 +50,21 @@ const dataButton = (page: Page) => page.getByRole('button', { name: textOf('opti
 const backupChip = (page: Page) => page.locator('.backup-chip');
 const backupChipText = (page: Page) => page.locator('.backup-chip__text');
 
+/**
+ * 从头部徽标走一遍导出入口
+ *
+ * 徽标点开是两库面板（43bff5b 之后点击不再按「最差那档」单路分派），所以这里必须再点
+ * 密码库那一行的出口，才会落到 `.aph` 加密备份导出那条链路上。
+ */
+async function exportViaChip(page: Page): Promise<void> {
+  await backupChip(page).click();
+  await page
+    .locator('.backup-chip-panel__row')
+    .filter({ hasText: textOf('options.header.backupChipPasswordsLabel') })
+    .getByRole('button')
+    .click();
+}
+
 /** 打开「数据管理」菜单：EP 的 popper 懒渲染，展开后菜单项才在 DOM 里 */
 async function openDataMenu(page: Page): Promise<void> {
   await dataButton(page).click();
@@ -129,9 +144,9 @@ test.describe('加密备份导出与导入', () => {
   test('导出前必须过主密码：错密码原地拒绝，对密码才产出 .aph 并记下备份时间', async ({ optionsPage: page }) => {
     await createEntry(page, ROUND_TRIP);
 
-    // 有条目、一次都没备份 → 徽标亮在最重的一档，且点击它就是导出（不必再去菜单里找）
+    // 有条目、一次都没备份 → 徽标亮在最重的一档，面板里密码库那一行就把导出出口摆在你眼前
     await expect(backupChipText(page)).toHaveText(textOf('options.header.backupChipNever'));
-    await backupChip(page).click();
+    await exportViaChip(page);
     const verify = page.getByRole('dialog').filter({ hasText: textOf('options.backup.exportPrompt') });
     await expect(verify).toBeVisible();
     const passwordInput = verify.getByPlaceholder(textOf('auth.verifyPasswordPlaceholder'));

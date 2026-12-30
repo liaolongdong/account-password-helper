@@ -10,6 +10,7 @@
  * 各条分别守住一个真实漂移方向：
  * 1. 扫描面非空 + 正向对照（四个判据、三个时间戳读写函数都真的存在）；
  * 2. 加密导出成功后撤提醒，且只在作用域覆盖全库时撤——子集导出留下的是残缺备份；
+ * 2b. 子集那一支不得静默：说清差额、把「改为导出全部」接回导出链路，成功提示留在全库分支；
  * 3. 明文导出不得撤提醒（明文 JSON 不是可长期保管的备份形态）；
  * 4. 增 / 删 / 改 / 导入四条写路径都置「待备份」，其中导入绕开 composable 的 CRUD，
  *    必须由弹窗显式补一次；
@@ -22,7 +23,7 @@
  * 9. 变更分支的文案在中英两套都存在且都带 `{count}`。
  */
 import { describe, expect, it } from 'vitest';
-import { readSource } from '../helpers/architectureScan';
+import { functionBody, readSource } from '../helpers/architectureScan';
 
 const DIALOG = 'components/options/IdentityVaultDialog.vue';
 const COMPOSABLE = 'composables/useIdentityVault.ts';
@@ -34,24 +35,6 @@ const I18N_LITE = 'utils/i18n-lite.ts';
 
 /** 函数体之间的判据窗口（与 `siteFillEntryOverrideWiring` 同口径） */
 const GUARD_WINDOW = 400;
-
-/**
- * 取箭头函数体：从声明处到下一个**顶格** `};`
- *
- * 只认顶格闭合，避免把函数体内的 `const countArgs = { ... };`（缩进 2）当成结束。
- * 声明或结束找不到时直接让断言红，而不是返回空串把守卫变成空跑。
- *
- * @param source 源文件全文
- * @param name 函数名（ const 声明）
- * @returns 函数体文本（含声明行）
- */
-function functionBody(source: string, name: string): string {
-  const start = source.indexOf(`const ${name} = `);
-  expect(start, `源文件里找不到 const ${name}：声明形状变了，本条守卫需要跟着调整`).toBeGreaterThan(-1);
-  const end = source.indexOf('\n};', start);
-  expect(end, `${name} 没有顶格 }; 结尾：提取口径失配`).toBeGreaterThan(start);
-  return source.slice(start, end);
-}
 
 describe('备份提醒的接线', () => {
   it('扫描面读到了被测源文件，判据与时间戳读写函数都在（守卫不得静默空跑）', () => {
@@ -89,6 +72,38 @@ describe('备份提醒的接线', () => {
     expect(doneAt).toBeGreaterThan(exportAt);
     // 且必须受全库判据保护：子集导出撤下提醒等于谎报「已经备好了」
     expect(body.slice(Math.max(0, doneAt - GUARD_WINDOW), doneAt)).toContain('targets.length === rows.value.length');
+  });
+
+  /**
+   * 子集导出要「说清差额 + 给出路」，而不是继续一声不吭
+   *
+   * 上一那条守卫只管「别谎报备好」，管不到「那之后有没有告诉用户为什么还在催」。
+   * 而体感上最炸的恰恰是这一段：文件真的下载了、屏幕上却没有一句解释，用户读到的是
+   * 「我备了，它还在催」。所以这里钉三件事：
+   * 1. 子集那一支必须走 `confirmFullVaultExport`，且「导出成功」这句只能在它之前、
+   *    即全库那一支里发出——否则谎报又回来了；
+   * 2. 那句说明不是死文案，它接着一个真动作（再走一遍 `handleExport`，此时选择已清空、
+   *    作用域自然覆盖全库）；
+   * 3. 文案用 `h()` 组装，不得改回 `dangerouslyUseHTMLString`（条数是运行时插值）。
+   */
+  it('子集导出把差额说清，并把「改为导出全部」接回导出链路', () => {
+    const source = readSource(DIALOG);
+    const body = functionBody(source, 'handleExport');
+    const confirmAt = body.indexOf('confirmFullVaultExport(');
+    const doneAt = body.indexOf('markBackupDone()');
+    const successAt = body.indexOf("ElMessage.success(t('identity.export.success'))");
+    expect(confirmAt, '子集导出那一支没有出口：提醒不清、也不解释，等于回到本次要修的静默').toBeGreaterThan(-1);
+    expect(successAt, '「导出成功」的出口形状变了：本条判据需要跟着重新确认').toBeGreaterThan(-1);
+    // 成功提示必须留在全库那一支里（markBackupDone 之后、子集出口之前）
+    expect(successAt).toBeGreaterThan(doneAt);
+    expect(successAt).toBeLessThan(confirmAt);
+
+    const confirmBody = functionBody(source, 'confirmFullVaultExport');
+    expect(confirmBody, '差额说明没接动作：只说不办等于把锅留给用户').toContain('await handleExport()');
+    expect(confirmBody).toContain('h(');
+    expect(confirmBody, '运行时插值拼进 innerHTML：条数这类值不该走 HTML 通道').not.toContain(
+      'dangerouslyUseHTMLString',
+    );
   });
 
   it('明文导出不撤提醒（不是可长期保管的备份形态）', () => {

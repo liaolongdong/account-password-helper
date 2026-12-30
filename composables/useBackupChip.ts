@@ -8,7 +8,8 @@ import { logger } from '@/utils/logger';
  * 头部备份徽标的状态源
  *
  * 只做四件事：初始化读一次时间戳、把 `storage.onChanged` 里的时间戳与身份库条目数就地更新、
- * 用纯函数算出档位、暴露给 HeaderBar 消费。刻意保持薄：判据全在
+ * 用纯函数算出档位、顺带数出「本页会话内刚补齐了一次备份」这个瞬时事件给 HeaderBar。
+ * 刻意保持薄：判据全在
  * `utils/backup/changeDetection` 的纯函数里，这里不复制任何业务规则。
  *
  * 三条约束（都来自本仓既有边界）：
@@ -91,6 +92,25 @@ export function useBackupChip() {
    */
   const ready = ref(false);
 
+  /**
+   * 进页面时本机有没有任何备份记录（只在第一轮读盘落值，之后不再改）
+   *
+   * 用来把「第一次成功备份」和「第 N 次备份」区分开：前者才值得说一句「现在你有退路了」，
+   * 后者已有认知，再弹一次就是噪音。取 `null` 表示还没读过盘，此时不得判定。
+   */
+  const hadNoBackupAtLoad = ref<boolean | null>(null);
+
+  /**
+   * 本页会话内「备份落盘」的累计次数
+   *
+   * 只在时间戳**向前移动**时递增，初读拿到的值不算。消费方（HeaderBar 的落袋动效）
+   * 用自增而不是布尔量，是为了让连续两次导出各自触发一次动画，不必等第二次 reset 状态。
+   */
+  const landTick = ref(0);
+
+  /** 是否刚刚完成了这台机器上的第一次备份（一次性，供调用方弹一次说明后就别再弹） */
+  const firstBackupEver = ref(false);
+
   /** 初始化 / 主动重读全部输入（导出、导入等动作后可显式调用，事件路径已覆盖大部分场景） */
   const refresh = async (): Promise<void> => {
     try {
@@ -107,6 +127,10 @@ export function useBackupChip() {
       const config = snap[STORAGE_KEYS.EMAIL_BACKUP_CONFIG] as { autoBackupIntervalDays?: number } | undefined;
       const days = config?.autoBackupIntervalDays;
       floorMs.value = (typeof days === 'number' && days > 0 ? days : DEFAULT_FLOOR_DAYS) * 86_400_000;
+      // 只在读成功的那一次落值：读失败时这四个时间是「降级出来的 null」，据它宣称「从未备份过」不可靠
+      if (hadNoBackupAtLoad.value === null) {
+        hadNoBackupAtLoad.value = lastVerifiedBackupAt.value === null && lastIdentityBackupAt.value === null;
+      }
     } catch (error) {
       logger.error('读取备份徽标状态失败（降级为无备份记录）:', error);
     } finally {
@@ -137,17 +161,25 @@ export function useBackupChip() {
     areaName: chrome.storage.AreaName,
   ): void => {
     if (areaName !== 'local') return;
+    let backupLanded = false;
     for (const key of CHIP_TIMESTAMP_KEYS) {
       if (!(key in changes)) continue;
       const value = asTimestamp(changes[key].newValue);
+      const isChangeStamp =
+        key === STORAGE_KEYS.LAST_PASSWORD_CHANGE_AT || key === STORAGE_KEYS.LAST_IDENTITY_CHANGE_AT;
       const previous =
         key === STORAGE_KEYS.LAST_PASSWORD_CHANGE_AT
           ? lastPasswordChangeAt.value
           : key === STORAGE_KEYS.LAST_IDENTITY_CHANGE_AT
             ? lastIdentityChangeAt.value
-            : null;
+            : key === STORAGE_KEYS.LAST_VERIFIED_BACKUP_AT
+              ? lastVerifiedBackupAt.value
+              : lastIdentityBackupAt.value;
       // 变更时间戳向前移动 = 这一页开着的时候真的改过数据（初始读取不算）
-      if (value !== null && previous !== null && value > previous) mutatedThisSession.value = true;
+      // 备份时间戳的推进不算「改动」：把它计入会让刚导出成功的那一刻误置这个标志位
+      if (isChangeStamp && value !== null && previous !== null && value > previous) mutatedThisSession.value = true;
+      // 备份时间戳从「旧值」推进到「更新的时间」= 用户刚导完一份（`previous === null` 是首次导出）
+      if (!isChangeStamp && value !== null && value > (previous ?? 0)) backupLanded = true;
       if (key === STORAGE_KEYS.LAST_VERIFIED_BACKUP_AT) lastVerifiedBackupAt.value = value;
       else if (key === STORAGE_KEYS.LAST_PASSWORD_CHANGE_AT) lastPasswordChangeAt.value = value;
       else if (key === STORAGE_KEYS.LAST_IDENTITY_CHANGE_AT) lastIdentityChangeAt.value = value;
@@ -156,6 +188,11 @@ export function useBackupChip() {
     if (STORAGE_KEYS.IDENTITY in changes) {
       identityCount.value = asCount(changes[STORAGE_KEYS.IDENTITY].newValue);
     }
+    if (!backupLanded) return;
+    // 庆祝要等这一批变更全部落进 ref 再判：computed 在这些值变化后是同步重算的，不必额外装 watcher。
+    // 只补了其中一库时档位仍是「待备份」，此刻放烟花就是在谎报安全，宁可什么都不演。
+    if (backupChip.value.visible && backupChip.value.level === 'ok') landTick.value += 1;
+    if (hadNoBackupAtLoad.value === true) firstBackupEver.value = true;
   };
 
   chrome.storage.onChanged.addListener(handleStorageChanged);
@@ -172,5 +209,9 @@ export function useBackupChip() {
     ready,
     setPasswordCount,
     mutatedThisSession,
+    /** 本页会话内备份落盘且两库同时补齐的次数（供 HeaderBar 播一次「落袋」微交互，见其消费处） */
+    landTick,
+    /** 这台机器上第一次备份刚刚完成（一次性，供调用方说一句「现在你有退路了」） */
+    firstBackupEver,
   };
 }

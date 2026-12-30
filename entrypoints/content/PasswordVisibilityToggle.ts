@@ -99,8 +99,8 @@ interface AnchorMeasurement {
   anchorRight: number;
   /** 定位父元素左缘（视口坐标，left 的计算基准） */
   parentLeft: number;
-  /** 锚点是否为 input 右缘（供钥匙图标避让偏移判定） */
-  atInputRight: boolean;
+  /** 按钮从 input 右缘向内占去的宽度（px，供钥匙图标避让；按钮整体落在 input 之外时为 0） */
+  trailingReserve: number;
 }
 
 /**
@@ -326,7 +326,7 @@ export class PasswordVisibilityToggle {
       onSync: syncVisibility,
       onClick,
       lastRectKey: '',
-      anchorAtInputRight: true,
+      trailingReserve: BUTTON_LEFT_OFFSET,
     };
     this.entries.set(input, entry);
     this.liveEntries.add(entry);
@@ -450,7 +450,9 @@ export class PasswordVisibilityToggle {
       siblingRects.push(child.getBoundingClientRect());
     }
     const anchorRight = resolveToggleAnchorRight(inputRect, parentRect, siblingRects);
-    return { anchorRight, parentLeft: parentRect.left, atInputRight: anchorRight === inputRect.right };
+    // 按钮左缘 = 锚点右缘 - 28；锚到父元素右缘且尾随空间不足 28px 时，按钮仍有一截压在 input 内
+    const trailingReserve = Math.max(0, inputRect.right - (anchorRight - BUTTON_LEFT_OFFSET));
+    return { anchorRight, parentLeft: parentRect.left, trailingReserve };
   }
 
   /**
@@ -466,7 +468,7 @@ export class PasswordVisibilityToggle {
   ): void {
     if (!measurement) return;
     const entry = this.entries.get(input);
-    if (entry) entry.anchorAtInputRight = measurement.atInputRight;
+    if (entry) entry.trailingReserve = measurement.trailingReserve;
 
     // 按钮定位在锚点右缘内部 28px 处（按钮宽 24 + 间距 4）
     const left = measurement.anchorRight - measurement.parentLeft - BUTTON_LEFT_OFFSET;
@@ -474,22 +476,24 @@ export class PasswordVisibilityToggle {
   }
 
   /**
-   * 查询指定输入框的可见性按钮是否锚定在 input 右内缘
+   * 查询指定输入框的可见性按钮从 input 右缘向内占去的宽度（px）
    *
-   * 钥匙图标据此决定是否预留避让偏移：按钮锚定父元素（可视字段盒）右缘时
-   * 与 input 右缘不再相邻，无需预留。未注入按钮时按预留处理（保守兼容旧行为）。
+   * 钥匙图标据此预留避让：锚定 input 右缘时为整枚按钮的 28px；锚定更宽的父元素右缘时
+   * 只剩压在 input 内的那一截（尾随空间 8–22px 的字段盒上仍有 6–20px），尾随空间够大则为 0。
+   * 只给布尔「是否锚定 input 右缘」会把中间档当成 0，钥匙落在 6px 偏移处压住半个眼睛。
+   * 未注入按钮时按整枚按钮预留（保守兼容旧行为）。
    *
    * 查询前先补一次测量：布局跟随仅在按钮可见期间运行，而获焦/点击时字段往往仍为空、
-   * 循环处于停摆，`anchorAtInputRight` 可能停在注入那一刻的瞬态值；跟随循环本身不会在
+   * 循环处于停摆，`trailingReserve` 可能停在注入那一刻的瞬态值；跟随循环本身不会在
    * 停摆期间刷新它，但钥匙图标已按旧值定下避让偏移，会造成与眼睛图标重叠。
    *
    * @param input 密码输入框
    */
-  anchorsToInputRight(input: HTMLInputElement): boolean {
+  trailingReserveOf(input: HTMLInputElement): number {
     const entry = this.entries.get(input);
-    if (!entry) return true;
+    if (!entry) return BUTTON_LEFT_OFFSET;
     this.positionHost(input, entry.host);
-    return entry.anchorAtInputRight;
+    return entry.trailingReserve;
   }
 
   /**

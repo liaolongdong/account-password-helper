@@ -705,7 +705,7 @@ export class FormDetector {
     if (!(active instanceof HTMLInputElement)) return;
     if (!this.shouldShowSidePanel(active)) return;
     this.inlineDropdown.showTriggerFor(active, {
-      hasEyeToggle: this.isEyeToggleAtInputRight(active),
+      eyeToggleReserve: this.eyeToggleReserveOf(active),
     });
   }
 
@@ -1131,18 +1131,18 @@ export class FormDetector {
   }
 
   /**
-   * 密码可见性按钮是否锚定在 input 右内缘（钥匙图标需为其预留避让偏移）
+   * 密码可见性按钮从 input 右缘向内占去的宽度（px，钥匙图标据此预留避让偏移；无眼睛时为 0）
    *
-   * 按钮锚定父元素（可视字段盒）右缘时与 input 右缘不再相邻，钥匙图标无需预留偏移。
+   * 按钮锚定父元素（可视字段盒）右缘时只有压进 input 的那一截需要让出，尾随空间够大时为 0。
    * 字段是否为密码框以稳定标记 data-aph-password 判定，而非当前 type：点眼睛揭示后
    * type 被切为 text，眼睛按钮仍可见，若按 type 判定会误判「无眼睛」，钥匙图标避让
    * 偏移落到 6px 压在眼睛占据的右缘 28px 区上（眼睛点击回调自身还会聚焦该字段）。
    * @param input 当前获焦/点击的输入框
    */
-  private isEyeToggleAtInputRight(input: HTMLInputElement): boolean {
-    if (!this.floatingButtonConfig.passwordVisibilityToggle) return false;
-    if (input.type !== 'password' && input.dataset.aphPassword !== 'true') return false;
-    return this.passwordVisibilityToggle.anchorsToInputRight(input);
+  private eyeToggleReserveOf(input: HTMLInputElement): number {
+    if (!this.floatingButtonConfig.passwordVisibilityToggle) return 0;
+    if (input.type !== 'password' && input.dataset.aphPassword !== 'true') return 0;
+    return this.passwordVisibilityToggle.trailingReserveOf(input);
   }
 
   /**
@@ -1159,7 +1159,7 @@ export class FormDetector {
     if (!input) return;
     if (this.shouldShowSidePanel(input)) {
       this.inlineDropdown.showTriggerFor(input, {
-        hasEyeToggle: this.isEyeToggleAtInputRight(input),
+        eyeToggleReserve: this.eyeToggleReserveOf(input),
       });
     }
   };
@@ -1275,7 +1275,7 @@ export class FormDetector {
       // 内联模式：不自动打开侧边栏，改为显示钥匙触发图标（点击图标展开面板）
       if (entry === 'inline') {
         this.inlineDropdown.showTriggerFor(input, {
-          hasEyeToggle: this.isEyeToggleAtInputRight(input),
+          eyeToggleReserve: this.eyeToggleReserveOf(input),
         });
         return;
       }

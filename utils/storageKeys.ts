@@ -115,6 +115,13 @@ export const STORAGE_KEYS = {
   WHATS_NEW_SEEN_VERSION: 'whats_new_seen_version',
   /** 一次性评价引导状态（只存首次成功填充、永久关闭与延后截止时间戳，不含账号数据） */
   REVIEW_PROMPT_STATE: 'review_prompt_state',
+  /**
+   * 备份横幅的提醒节奏与延后截止（只存一个枚举与一个时间戳，不含账号数据）
+   *
+   * 与 `BACKUP_NUDGE_DISMISSED` 分工不同：那个布尔说的是「这一次开机别再说」，落
+   * `storage.session`；这里说的是「以后多久说一次」，必须跨重启存活，因此落盘。
+   */
+  BACKUP_REMINDER_STATE: 'backup_reminder_state',
 };
 
 /**
