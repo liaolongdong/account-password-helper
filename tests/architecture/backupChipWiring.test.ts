@@ -88,9 +88,13 @@ describe('徽标与轻提醒的出口', () => {
     expect(panel).not.toMatch(/chrome\.storage|STORAGE_KEYS/);
 
     const app = readSource(APP);
-    expect(app).toContain("if (backupNudge.value?.vault === 'identity') {");
+    expect(app).toContain('const handleBackupNudgeAction = (vault: BackupVaultKind): void => {');
+    expect(app).toContain("if (vault === 'identity') {");
     expect(app).toContain('void openIdentityVaultWithVerify();');
     expect(app).toContain('@backup="handleBackupNudgeAction"');
+    // 横幅有两枚导出按钮，出口只能跟着事件里那份库走；回头读 `backupNudge.vault`
+    // 会让副行那枚按钮导出另一份文件——用户点了 .aph 却拿到 .aphid。
+    expect(app).not.toContain("backupNudge.value?.vault === 'identity'");
   });
 
   it('提醒文案点名对应的文件形态，且库→扩展名全仓只有一份映射', () => {
@@ -102,7 +106,8 @@ describe('徽标与轻提醒的出口', () => {
     );
     const banner = readSource(NUDGE_BANNER);
     expect(banner).toContain('BACKUP_FILE_OF_VAULT[props.vault]');
-    expect(banner).toContain('BACKUP_FILE_OF_VAULT[props.otherVault ?? props.vault]');
+    expect(banner).toContain('describeBackupActionLabel(props.otherVault ?? props.vault)');
+    expect(banner).toContain('describeBackupActionLabel(props.vault)');
     expect(banner, '横幅又自己写了一遍三元映射').not.toContain("'.aphid' : '.aph'");
     // 文件名要真的插进句子，而不是只算了没用
     expect(banner).toMatch(/t\('options\.backupNudge\.(never|stale)', \{[^}]*file[^}]*\}\)/);
@@ -111,6 +116,42 @@ describe('徽标与轻提醒的出口', () => {
     expect(readSource(EN_OPTIONS)).toContain('Export a {file}');
     expect(readSource(ZH_OPTIONS)).toContain('options.backupChip.action": "导出 {file}"');
     expect(readSource(EN_OPTIONS)).toContain('options.backupChip.action": "Export {file}"');
+  });
+
+  /**
+   * 横幅必须点名，不许再回到「这个库」
+   *
+   * 用户反馈读不出欠的是密码库还是个人信息库：旧标题 `backupNudge.title` 那句
+   * 「备份仍是这个库最完整的退路」没有先行词，两档共用，天数也只念主句那一份。
+   * 现在标题与副行都从 `backupStateText` 派生（`{vault}：{state}` + 各自天数），
+   * 与徽标 tooltip、面板行同字。这三条断言钉的是「漂不回去」：
+   * 措辞只准有一处，键只准有一份，副行必须带自己的导出入口。
+   */
+  it('横幅标题与副行都点名到库，措辞复用徽标面板那一份而不是另写一句', () => {
+    const banner = readSource(NUDGE_BANNER);
+    const stateText = readSource(STATE_TEXT);
+    expect(banner).toContain('describeOwedVaultTitle(props.vault');
+    expect(banner).toContain('describeOwedVaultState(props.otherAgeDays ?? null)');
+    expect(banner).toContain('vaultLabelOf(props.otherVault ?? props.vault)');
+    // 派生用的模板键只有一处定义，横幅不得自己拼一句「这个库」
+    expect(stateText).toContain("t('options.header.backupChipVaultState'");
+    expect(stateText).toContain("t('options.header.backupChipStale'");
+    for (const file of [ZH_OPTIONS, EN_OPTIONS]) {
+      const source = readSource(file);
+      expect(source, `无主语的横幅标题又回来了：${file}`).not.toContain('options.backupNudge.title"');
+      expect(source, `散文式副句读不出主语，已由副行取代：${file}`).not.toContain('options.backupNudge.otherOwed"');
+      expect(source, `按钮不点名文件就退回「立即备份」那种猜库写法：${file}`).not.toContain(
+        'options.backupNudge.action"',
+      );
+    }
+  });
+
+  it('0 天不念成「0 天未备份」：当天备完又改过内容时退回面板那句「待备份」', () => {
+    const stateText = readSource(STATE_TEXT);
+    const fn = stateText.match(/export const describeOwedVaultState[\s\S]*?\n};/)?.[0];
+    expect(fn, '档位措辞被搬出 backupStateText').toBeDefined();
+    expect(fn).toContain("if (ageDays === null) return t('options.header.backupChipNever')");
+    expect(fn).toContain("if (ageDays <= 0) return t('options.header.backupChipPending')");
   });
 
   it('提醒不再宣称导出耗时：那是「派生次数 × 机器速度」的乘积，文案侧无法验证', () => {
@@ -130,6 +171,7 @@ describe('徽标与轻提醒的出口', () => {
     const detection = readSource(DETECTION);
     expect(app).toMatch(/decideBackupNudge\(\{[\s\S]{0,200}chip: backupChip\.value,/);
     expect(app).toContain(':other-vault="backupNudgeOtherVault"');
+    expect(app, '副行的天数没接上，那一行只能空着说「待备份」').toContain(':other-age-days="backupNudgeOtherAgeDays"');
     expect(detection).toContain('isVerdictOwedNow(chip.perVault[other].verdict)');
   });
 
@@ -157,7 +199,7 @@ describe('徽标与轻提醒的出口', () => {
     const detection = readSource(DETECTION);
     expect(app).toMatch(/backupNudgeDismissed\.value\s*\|\|\s*showActivationChecklist\.value/);
     expect(detection).toContain(
-      "if (chip.level === 'critical') return { state: 'never', days: 0, vault: chip.worstVault, otherVault };",
+      "return { state: 'never', days: 0, vault: chip.worstVault, otherVault, otherAgeDays };",
     );
     expect(detection, '「待备份」档若不再要求本会话真的改过数据，每次打开管理页都会推一条噪音').toContain(
       "chip.level === 'urgent' && mutatedThisSession",

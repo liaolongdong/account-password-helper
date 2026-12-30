@@ -313,6 +313,12 @@ export interface BackupNudgePlan {
   vault: BackupVaultKind;
   /** 另一库此刻同样欠着备份时一并点名；不需要提及时为 null */
   otherVault: BackupVaultKind | null;
+  /**
+   * 那一库距上次成功备份的整天数，供横幅把「还欠几天」念进行里；它属于 `never` 档时为
+   * null（那时无天数可念，措辞得换成「从未备份」）。与 `otherVault` 同步为 null，
+   * 免得呈现层再猜一次「点了名却没给天数」到底是哪一档。
+   */
+  otherAgeDays: number | null;
 }
 
 /**
@@ -388,8 +394,9 @@ export function bannerSnoozeDisclosure(
  * 该档的会话级「本次不再提示」仍然可用，所以真要一次性关掉也做得到。
  *
  * 另一库只认 `never` / `pending`（与横幅自己够格出现的两档同口径）：
- * `stale`（备份已久但期间没改过）没有新数据要丢，副句成了噪音；`hidden`（空库）与 `ok` 更不该提。
- * 备完第一份后档位重算、`worstVault` 翻过去，横幅会自然接手第二份，不必在此并列两条。
+ * `stale`（备份已久但期间没改过）没有新数据要丢，副行成了噪音；`hidden`（空库）与 `ok` 更不该提。
+ * 备完第一份后档位重算、`worstVault` 翻过去，横幅会自然接手第二份。副行因此只是把「下一份是谁、
+ * 还欠几天、导哪个文件」摆成一个可直接点的入口，不替用户决定先备哪一份。
  *
  * @param chip 徽标已算好的状态（同一份判据的呈现层，不重复计算）
  * @param mutatedThisSession 本会话内是否真的落盘过与备份相关的变更
@@ -407,11 +414,15 @@ export function decideBackupNudge({
 }): BackupNudgePlan | null {
   if (!chip.visible) return null;
   const other = chip.worstVault === 'identity' ? 'passwords' : 'identity';
-  const otherVault = isVerdictOwedNow(chip.perVault[other].verdict) ? other : null;
-  if (chip.level === 'critical') return { state: 'never', days: 0, vault: chip.worstVault, otherVault };
+  const otherOwed = isVerdictOwedNow(chip.perVault[other].verdict);
+  const otherVault = otherOwed ? other : null;
+  // 天数直接取徽标已算好的那一份，不在这里重算：横幅要说「另一库还欠几天」，
+  // 而 `ageDays` 早就是判据的中间量，只是原先没往下传。
+  const otherAgeDays = otherOwed ? chip.perVault[other].ageDays : null;
+  if (chip.level === 'critical') return { state: 'never', days: 0, vault: chip.worstVault, otherVault, otherAgeDays };
   if (chip.level === 'urgent' && mutatedThisSession) {
     if (isSilencedByNudgeGate(reminder)) return null;
-    return { state: 'stale', days: chip.ageDays ?? 0, vault: chip.worstVault, otherVault };
+    return { state: 'stale', days: chip.ageDays ?? 0, vault: chip.worstVault, otherVault, otherAgeDays };
   }
   return null;
 }

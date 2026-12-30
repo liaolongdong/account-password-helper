@@ -394,6 +394,8 @@ describe('decideBackupNudge（会话内轻提醒的出声判据）', () => {
       reminder: gate(),
     });
     expect(owed?.otherVault, 'worst 是密码库时，欠着备份的个人信息库也要提').toBe('identity');
+    // 副行要说「还欠几天」，天数得跟着点名一起交出去，不能让呈现层去猜
+    expect(owed?.otherAgeDays).toBe(3);
 
     const quiet = decideBackupNudge({
       chip: chipState({
@@ -406,7 +408,49 @@ describe('decideBackupNudge（会话内轻提醒的出声判据）', () => {
       mutatedThisSession: false,
       reminder: gate(),
     });
-    expect(quiet?.otherVault, '另一库只是「备份已久但没改过」，副句是噪音').toBeNull();
+    expect(quiet?.otherVault, '另一库只是「备份已久但没改过」，副行是噪音').toBeNull();
+    expect(quiet?.otherAgeDays, '没点名的库不得留一个天数让副行误以为有档').toBeNull();
+  });
+
+  /** 副行的措辞要在「从未备份 / N 天未备份 / 待备份」之间选，输入只有这一个天数，所以 null 必须诚实 */
+  it('另一库是 never 档时 otherAgeDays 为 null，让文案换成「从未备份」', () => {
+    const plan = decideBackupNudge({
+      chip: chipState({
+        level: 'critical',
+        perVault: {
+          passwords: { verdict: 'never', ageDays: null },
+          identity: { verdict: 'never', ageDays: null },
+        },
+        worstVault: 'passwords',
+      }),
+      mutatedThisSession: false,
+      reminder: gate(),
+    });
+    expect(plan?.otherVault).toBe('identity');
+    expect(plan?.otherAgeDays).toBeNull();
+  });
+
+  it('urgent 档同样带出另一库的天数，供副行与标题各说各的库', () => {
+    const plan = decideBackupNudge({
+      chip: chipState({
+        level: 'urgent',
+        ageDays: 65,
+        worstVault: 'identity',
+        perVault: {
+          passwords: { verdict: 'pending', ageDays: 40 },
+          identity: { verdict: 'pending', ageDays: 65 },
+        },
+      }),
+      mutatedThisSession: true,
+      reminder: gate(),
+    });
+    expect(plan).toMatchObject({
+      state: 'stale',
+      days: 65,
+      vault: 'identity',
+      otherVault: 'passwords',
+      otherAgeDays: 40,
+    });
   });
 
   it('徽标不可见（两库皆空）时不提', () => {
@@ -428,6 +472,7 @@ describe('bannerSnoozeDisclosure（面板那句「安静到哪天」的披露判
     days: 3,
     vault: 'passwords',
     otherVault: null,
+    otherAgeDays: null,
     ...overrides,
   });
 

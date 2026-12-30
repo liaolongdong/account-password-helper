@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { registerMessages } from '@/utils/i18n';
+import { currentLocale, registerMessages } from '@/utils/i18n';
 import zhOptions from '@/utils/i18n/locales/zh-CN/options.json';
 import enOptions from '@/utils/i18n/locales/en/options.json';
 import type { BackupChipState, BackupVaultVerdict } from '@/utils/backup/changeDetection';
@@ -7,6 +7,8 @@ import {
   describeBackupActionLabel,
   describeBackupChipDetail,
   describeBackupChipText,
+  describeOwedVaultState,
+  describeOwedVaultTitle,
   describeVaultBackupState,
 } from '@/utils/backup/backupStateText';
 
@@ -85,5 +87,44 @@ describe('describeBackupActionLabel 动作文案点名哪份文件', () => {
   it('两个库各指自己那份，不写成同一个文件', () => {
     expect(describeBackupActionLabel('passwords')).toBe('导出 .aph');
     expect(describeBackupActionLabel('identity')).toBe('导出 .aphid');
+  });
+});
+
+/**
+ * 横幅的标题与副行
+ *
+ * 用户反馈「看横幅分不清欠的是密码库还是个人信息库，两个天数也从不分别出现」。这两句
+ * 过去由 `backupNudge.title` / `otherOwed` 两个专用键硬写，与徽标面板各说各话；现在改成
+ * 从面板那三份措辞派生，所以测试要钉两件事：派生结果点名到库，且「无天数」与「零天数」
+ * 不许念成「0 天未备份」。
+ */
+describe('describeOwedVaultState / describeOwedVaultTitle 横幅的点名口径', () => {
+  it('null 说「从未备份」，正数说「N 天未备份」，0 退回「待备份」', () => {
+    expect(describeOwedVaultState(null)).toBe('从未备份');
+    expect(describeOwedVaultState(65)).toBe('65 天未备份');
+    expect(describeOwedVaultState(0)).toBe('待备份');
+    expect(describeOwedVaultState(-1), '负数不该冒出「-1 天未备份」').toBe('待备份');
+  });
+
+  it('三种说法互不相同：颜色之外仍有文字通道，且「从未」与「刚改过」不混为一谈', () => {
+    const texts = [null, 65, 0].map(describeOwedVaultState);
+    expect(new Set(texts).size).toBe(3);
+  });
+
+  it('标题带库名，两个库不会读成同一句', () => {
+    expect(describeOwedVaultTitle('identity', 65)).toBe('个人信息库：65 天未备份');
+    expect(describeOwedVaultTitle('passwords', 40)).toBe('密码库：40 天未备份');
+    expect(describeOwedVaultTitle('passwords', null)).toBe('密码库：从未备份');
+  });
+
+  it('英文包同一批事实：天数与库名都在，且不出现 "this vault" 那种无主语说法', () => {
+    currentLocale.value = 'en';
+    try {
+      expect(describeOwedVaultTitle('identity', 65)).toBe('Personal info vault: No backup for 65d');
+      expect(describeOwedVaultTitle('passwords', null)).toBe('Passwords: Never backed up');
+      expect(describeOwedVaultState(0)).toBe('Backup pending');
+    } finally {
+      currentLocale.value = 'zh-CN';
+    }
   });
 });

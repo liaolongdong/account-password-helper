@@ -68,3 +68,21 @@ export const describeBackupChipDetail = (chip: BackupChipState): string =>
 /** 某库的备份动作文案：点名它导出的那个文件形态，不写死 `.aph` */
 export const describeBackupActionLabel = (vault: BackupVaultKind): string =>
   t('options.backupChip.action', { file: BACKUP_FILE_OF_VAULT[vault] });
+
+/**
+ * 「欠备份」这一档按天数念出来的说法，供横幅标题与副行共用
+ *
+ * 与 `describeVaultBackupState` 的分工：那边按 `verdict` 说话，而横幅够格出现的两档
+ * （`never` / `pending`）里，pending 只会念出「待备份」、不带天数——横幅要说清「还欠几天」，
+ * 所以这里直接吃 `ageDays`。`null` 是「从未备份」（那时无天数可念），`0` 是当天备完又改了内容，
+ * 说「0 天未备份」是句怪话，退回面板那句「待备份」，两处措辞就此对齐。
+ */
+export const describeOwedVaultState = (ageDays: number | null): string => {
+  if (ageDays === null) return t('options.header.backupChipNever');
+  if (ageDays <= 0) return t('options.header.backupChipPending');
+  return t('options.header.backupChipStale', { days: ageDays });
+};
+
+/** 横幅标题：`{库名}：{还欠几天}`，与徽标 tooltip、面板行读同一份 `{vault}：{state}` 模板 */
+export const describeOwedVaultTitle = (vault: BackupVaultKind, ageDays: number | null): string =>
+  t('options.header.backupChipVaultState', { vault: vaultLabelOf(vault), state: describeOwedVaultState(ageDays) });
