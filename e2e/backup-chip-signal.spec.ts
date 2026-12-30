@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { STORAGE_KEYS } from '../utils/storageKeys';
-import { createEntry, expect, test } from './harness';
+import { createEntry, expect, expectSuccessToast, test } from './harness';
 import { anchoredTextOf } from './i18n';
 
 /**
@@ -170,4 +170,63 @@ test('reduced-motion 下呼吸摘掉，但从未备份仍是最大最红的那�
   expect(urgent.dotAnimation).toBe('none');
   expect(critical.dotWidth, 'reduced-motion 下 urgent 与 critical 的灯分不开').not.toBe(urgent.dotWidth);
   expect(critical.dotShadow, 'reduced-motion 下只剩 1px 尺寸差，外环才是兜底').not.toBe(urgent.dotShadow);
+});
+
+/**
+ * 备份补齐那一刻的「落袋」反馈
+ *
+ * 徽标由 `storage.onChanged` 驱动，导出完成后它从红翻绿——但 6px 状态灯的色相变化很容易被漏看，
+ * 而「刚做完的那件事成功了」正是这次操作唯一想要的确认。所以补一次 180ms 的收口动画。
+ *
+ * 这段只能在真浏览器里量：动画名要读 computed style，减动效档的抑制也要读同一个读数。
+ * 现场用 `chrome.storage.local.set` 制造（导出链路落盘的就是这个键），比跑一次真 PBKDF2 导出
+ * 便宜两个数量级，且走的仍是徽标真实的事件驱动路径。动画只活 200ms，靠轮询等它不可靠，
+ * 因此在页内一边观察类名一边取当时的 animationName，最后再验它自摘。
+ * 途中顺带验一次「这台机器上第一次备份」那句提示：它走 composable → App watcher → i18n 文案
+ * 的完整链路，任何一环写错键名都不会有编译错误，只会静默什么都不弹。
+ */
+test('备份补齐时徽标播一次落袋动画，演完自摘；减动效档整条撤掉', async ({ optionsPage }) => {
+  test.setTimeout(150_000);
+  const page = optionsPage;
+
+  await createEntry(page, { username: 'chip-settle@qa.test', password: 'Synthetic!Settle1' });
+  await expect(page.locator('.backup-chip')).toBeVisible({ timeout: 15_000 });
+
+  /** 落盘一次「刚导出」，返回动画读数与演完后的类名状态 */
+  const landAndWatch = () =>
+    page.evaluate(
+      async keys => {
+        const chip = document.querySelector<HTMLElement>('.backup-chip');
+        if (!chip) throw new Error('页面上没有 .backup-chip 节点');
+        await chrome.storage.local.set({ [keys.backup]: Date.now() });
+        const deadline = Date.now() + 3_000;
+        while (!chip.classList.contains('backup-chip--settled')) {
+          if (Date.now() > deadline) return { settled: false, animationName: '', stillOn: false };
+          await new Promise(resolve => setTimeout(resolve, 16));
+        }
+        const animationName = getComputedStyle(chip).animationName;
+        // 动画 180ms、状态位 200ms 后摘掉：等过这个窗口还在，就是变成常驻动画了
+        await new Promise(resolve => setTimeout(resolve, 400));
+        return { settled: true, animationName, stillOn: chip.classList.contains('backup-chip--settled') };
+      },
+      { backup: STORAGE_KEYS.LAST_VERIFIED_BACKUP_AT },
+    );
+
+  await forceLevel(page, 'backup-chip--urgent');
+  // 夹具每个用例一份全新临时 profile，所以这第一次落盘就是「这台机器的第一次备份」，
+  // 一次性提示应当随之出现——它验证的是 App 到 i18n 的整条接线，而不只是 composable 里的标志位。
+  await expectSuccessToast(page, 'options.backupChip.firstBackupToast');
+  const normal = await landAndWatch();
+  expect(normal.settled, '备份补齐后徽标没有任何落袋反馈').toBe(true);
+  // 产物给 scoped SFC 的 keyframes 名加了哈希后缀（`backup-chip-settle-1ff7b92c`），只能按前缀认
+  expect(normal.animationName, '落袋类挂上了但动画没生效（scoped 样式没进产物？）').toMatch(/^backup-chip-settle/);
+  expect(normal.stillOn, '落袋动画没自摘：徽标从此带一条常驻动画').toBe(false);
+  await expect(page.locator('.backup-chip')).toHaveClass(/backup-chip--ok/);
+
+  // 减动效档：状态照旧翻绿，但不演
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await forceLevel(page, 'backup-chip--urgent');
+  const reduced = await landAndWatch();
+  expect(reduced.settled, '减动效档下补齐备份应该仍有档位变化').toBe(true);
+  expect(reduced.animationName, 'reduced-motion 下落袋动画没被摘掉').toBe('none');
 });

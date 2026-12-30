@@ -13,6 +13,7 @@
  * 4. 提醒文案的两条口径：点名哪个库就写哪个库的扩展名（一份映射，不是两处三元），
  *    以及**不许宣称导出耗时**——`.aph` 付 3 次、`.aphid` 付 2 次 PBKDF2 600k，
  *    同一个动作在不同机器上差好几倍，写死的秒数一定会变成假话。
+ * 5. 备份补齐的「落袋」反馈只在两库同时补齐时放，动画自摘且不污染 `mutatedThisSession`。
  */
 import { describe, expect, it } from 'vitest';
 import { readSource } from '../helpers/architectureScan';
@@ -225,6 +226,71 @@ describe('徽标与轻提醒的出口', () => {
     expect(detection).toContain('export function backupLevelOfVerdict');
     expect(detection.match(/ok:\s*'ok'/g)?.length, '档位到颜色的映射出现第二份').toBe(1);
     expect(readSource(BACKUP_CHIP_PANEL)).toContain('backupLevelOfVerdict(props.chip.perVault[vault].verdict)');
+  });
+
+  /**
+   * 「落袋」反馈的两条硬约束
+   *
+   * 徽标翻绿是本页唯一一次「你做完了」的确认，所以庆祝只在两库同时补齐时放：只备完一库时
+   * 档位仍是待备份，此刻播动画就是在谎报安全。另一条更容易踩——备份时间戳也是 `onChanged`
+   * 送进来的键，若它推进时被当成「库里改过数据」，刚导完那一刻 `mutatedThisSession` 会被误置，
+   * 于是下一次到待备份档时横幅会在「其实没动过数据」的情况下出声。判据钉这两条 + 动画自摘。
+   */
+  it('落袋庆祝只认「补齐」，且备份时间戳不被算成本页改过数据', () => {
+    // 本文件的 `const` 全部缩进在 `useBackupChip()` 里，`functionBody` 的顶格 `};` 口径不适用，
+    // 判据因此按整份源码取——这几条字面量在文件里各自唯一，不会跨函数误配。
+    const chip = readSource(CHIP_COMPOSABLE);
+    expect(chip, '变更判定不再区分「改动时间戳」与「备份时间戳」：导出的那一刻会误置 mutatedThisSession').toContain(
+      'if (isChangeStamp && value !== null && previous !== null && value > previous) mutatedThisSession.value = true;',
+    );
+    expect(chip, '备份落盘没有出口，徽标不会再有补齐反馈').toContain(
+      'if (!isChangeStamp && value !== null && value > (previous ?? 0)) backupLanded = true;',
+    );
+    expect(chip, '档位还没到「两库齐」就放庆祝：那是谎报安全').toContain(
+      "if (backupChip.value.visible && backupChip.value.level === 'ok') landTick.value += 1;",
+    );
+    // 补齐判定必须排在同一批变更全部写进 ref 之后，否则 computed 读到的还是旧档位
+    const landedAt = chip.indexOf('backupLanded = true');
+    const okAt = chip.indexOf("level === 'ok'");
+    expect(landedAt).toBeLessThan(okAt);
+    expect(chip.indexOf('IDENTITY in changes')).toBeLessThan(okAt);
+    // 「第一次」只在第一轮读盘确实没有任何备份记录时才成立，读失败时不得宣称
+    expect(chip).toContain('if (hadNoBackupAtLoad.value === null) {');
+    expect(chip).toContain(
+      'hadNoBackupAtLoad.value = lastVerifiedBackupAt.value === null && lastIdentityBackupAt.value === null;',
+    );
+  });
+
+  it('落袋动画 180ms 后自摘、随作用域清理定时器，减动效档整条撤掉', () => {
+    const header = readSource(HEADER_BAR);
+    // 计数要一路走到动画：解构起别名 + 模板显式传参 + props 声明，三处任一漂移都只是
+    // 静默少一次动画，`pnpm typecheck` 看不见 SFC，只能由这条守卫拦住。
+    expect(readSource(APP)).toContain('landTick: backupLandTick,');
+    expect(readSource(APP)).toContain(':backup-land-tick="backupLandTick"');
+    expect(header).toContain('backupLandTick: number;');
+    expect(header).toContain("{ 'backup-chip--settled': isSettling.value }");
+    expect(header, '动画时长超过 200ms：确认信号变成页面在抢注意力').toContain(
+      'animation: backup-chip-settle 180ms ease-out;',
+    );
+    // 抑制规则必须写在基础规则之后：两条同特异度，后写的赢。写反了「关掉动效」就是空的，
+    // 而 computed 读数之外的任何静态工具都读不到 `<style>`（真机侧由 e2e/backup-chip-signal.spec.ts 兜）。
+    const settledBase = header.indexOf('.backup-chip--settled {\n  animation: backup-chip-settle');
+    // 抑制那条缩进在 @media 块里，只能按形状找
+    const settledSuppressed = /\.backup-chip--settled \{\s*\n\s*animation: none;/.exec(header);
+    expect(settledBase, '落袋动画的基础规则被改名或删掉').toBeGreaterThan(-1);
+    expect(settledSuppressed, 'reduced-motion 里没有落袋动画的抑制规则').not.toBeNull();
+    expect(settledSuppressed!.index, 'reduced-motion 的抑制规则没跟在同名选择器后面').toBeGreaterThan(settledBase);
+    expect(header).toMatch(/settleTimer = setTimeout\(\(\) => \{\s*isSettling\.value = false;\s*\}, 200\);/);
+    expect(header, '组件卸载后定时器还在写已销毁的 ref').toContain('onScopeDispose(() => clearTimeout(settleTimer));');
+    expect(header).toMatch(
+      /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.backup-chip--settled \{\s*animation: none;/,
+    );
+    // 一次性说明只在第一次补齐时念，且中英文都有这条文案
+    const app = readSource(APP);
+    expect(app).toContain('watch(firstBackupEver, landed => {');
+    expect(app).toContain("if (landed) ElMessage.success(t('options.backupChip.firstBackupToast'));");
+    expect(readSource(ZH_OPTIONS)).toContain('options.backupChip.firstBackupToast');
+    expect(readSource(EN_OPTIONS)).toContain('options.backupChip.firstBackupToast');
   });
 
   it('横幅的两档也不只靠红 / 橙：图标形状跟着档位换，装饰图标对读屏器隐藏', () => {

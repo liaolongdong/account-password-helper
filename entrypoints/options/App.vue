@@ -54,6 +54,7 @@
         :health-score="passwords.length ? healthReport.score : undefined"
         :health-grade="passwords.length ? healthReport.grade : undefined"
         :backup-chip="backupChip"
+        :backup-land-tick="backupLandTick"
         :reminder-cadence="backupReminder.cadence"
         :lock-loading="clearSessionLoading"
         @add-password="openAddDialogWithActiveTab"
@@ -763,7 +764,22 @@ const {
   ready: backupChipReady,
   setPasswordCount,
   mutatedThisSession,
+  // 起别名再传给 HeaderBar：`pnpm typecheck` 不解析 SFC，解构写错键名不会报错，
+  // 只会在运行时把 undefined 传下去，落袋动画就此静默失效。键名由 tests/architecture/backupChipWiring.test.ts 钉住。
+  landTick: backupLandTick,
+  firstBackupEver,
 } = useBackupChip();
+
+/**
+ * 这台机器上第一次备份完成时补一句话
+ *
+ * 徽标翻绿是「状态」，但第一次拿到备份的那位用户还不知道手里那份文件意味着什么：
+ * 它此刻躺在下载目录里，和库在同一块盘上。只说一次（`firstBackupEver` 一次性置位，
+ * 之后不再进这条分支），高频改动的老用户不会被同一条建议反复唠叨。
+ */
+watch(firstBackupEver, landed => {
+  if (landed) ElMessage.success(t('options.backupChip.firstBackupToast'));
+});
 
 /** 加密备份导出 */
 const handleEncryptedBackupExport = async () => {

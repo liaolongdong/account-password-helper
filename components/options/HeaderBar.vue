@@ -45,7 +45,7 @@
             <button
               type="button"
               class="backup-chip"
-              :class="`backup-chip--${backupChip.level}`"
+              :class="backupChipClasses"
               :title="t('options.header.backupChipTitle')"
               :aria-label="t('options.header.backupChipAria', { detail: backupChipDetail })"
             >
@@ -378,7 +378,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue';
 import {
   Plus,
   Download,
@@ -449,6 +449,13 @@ const props = defineProps<{
   backupChip: BackupChipState;
   /** 当前横幅提醒节奏：透传给徽标面板的降噪控件，本组件不解释也不落盘它 */
   reminderCadence: BackupReminderCadence;
+  /**
+   * 本页会话内「备份补齐」的累计次数（由 `useBackupChip` 数出来，初值 0）
+   *
+   * 本组件只看它有没有变大，变大就在徽标上播一次 180ms 的收口动画。用计数而不是布尔量，
+   * 是为了让连续两次导出各自播一次，不必在动画结束后再让上层把状态收回。
+   */
+  backupLandTick: number;
   /** 一键锁定进行中（复用有效期设置里的清除会话链路的加载态） */
   lockLoading?: boolean;
 }>();
@@ -571,6 +578,36 @@ const healthDotColor = computed(() => {
  */
 const backupChipText = computed(() => describeBackupChipText(props.backupChip));
 const backupChipDetail = computed(() => describeBackupChipDetail(props.backupChip));
+
+/**
+ * 备份补齐那一刻的「落袋」反馈
+ *
+ * 用户按下导出、看到浏览器存下文件、再回到这一页，徽标已经从红/橙翻成绿——但状态灯那 6px
+ * 的色相变化很容易被漏看，而「刚刚发生了什么」正是这次操作唯一想要的确认。所以给它一次
+ * 180ms 的收口动画（轻微放大 + 一圈绿色涟漪散掉），演完自己摘掉类，不留下任何常驻状态。
+ * 时长压在 200ms 以内：超过这个量级，动效就从「确认」变成页面在抢注意力。
+ */
+const isSettling = ref(false);
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
+
+watch(
+  () => props.backupLandTick,
+  (tick, previous) => {
+    if (tick <= previous) return;
+    clearTimeout(settleTimer);
+    isSettling.value = true;
+    settleTimer = setTimeout(() => {
+      isSettling.value = false;
+    }, 200);
+  },
+);
+
+onScopeDispose(() => clearTimeout(settleTimer));
+
+const backupChipClasses = computed(() => [
+  `backup-chip--${props.backupChip.level}`,
+  { 'backup-chip--settled': isSettling.value },
+]);
 </script>
 
 <style scoped>
@@ -718,9 +755,42 @@ const backupChipDetail = computed(() => describeBackupChipDetail(props.backupChi
   }
 }
 
+/* 备份补齐那一刻的一次性收口反馈（触发条件见 `backupLandTick`）。
+   涟漪用 `ok` 状态灯那支 #86efac，与翻绿后的灯同色——演的是「这一行现在安全了」，
+   不该引入第三种颜色。keyframes 会整条覆盖 box-shadow，动画期间 hover 的阴影让位，
+   演完类摘掉即恢复；位移只到 1.035，徽标不会在头部跳出一个可见的尺度差。 */
+.backup-chip--settled {
+  animation: backup-chip-settle 180ms ease-out;
+}
+
+/* 顺序是硬的：上面那条必须写在下面这个 reduced-motion 块之前。两条同特异度，
+   后写的赢——反过来放就会让「关掉动效」形同虚设，而 stylelint 与单测都看不见这件事，
+   只有 computed 读数能（e2e/backup-chip-signal.spec.ts 的落袋用例）。 */
 @media (prefers-reduced-motion: reduce) {
   .backup-chip--critical .backup-chip__dot {
     animation: none;
+  }
+
+  /* 落袋动画整条撤掉：状态灯由红/橙翻到绿本身就是结果反馈，动画只是让它更容易被看见。 */
+  .backup-chip--settled {
+    animation: none;
+  }
+}
+
+@keyframes backup-chip-settle {
+  0% {
+    box-shadow: 0 0 0 0 rgb(134 239 172 / 55%);
+    transform: scale(1);
+  }
+
+  40% {
+    box-shadow: 0 0 0 5px rgb(134 239 172 / 24%);
+    transform: scale(1.035);
+  }
+
+  100% {
+    box-shadow: 0 0 0 11px rgb(134 239 172 / 0%);
+    transform: scale(1);
   }
 }
 
