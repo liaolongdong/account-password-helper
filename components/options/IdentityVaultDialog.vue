@@ -449,7 +449,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, h, nextTick, ref, watch } from 'vue';
 import {
   ArrowDown,
   ArrowUp,
@@ -926,6 +926,7 @@ const handleDelete = async (entry: IdentityEntry): Promise<void> => {
  * 导出成功后只在**作用域覆盖全库**时撤下备份提醒：子集导出落盘的仍是残缺备份，
  * 此时撤下提醒等于谎报「已经备好了」；明文导出不属于可长期保管的备份形态，
  * 因此 `handleExportPlaintext` 刻意不调 `markBackupDone`。
+ * 子集那一支不再只发一句「导出成功」就完事——见 `confirmFullVaultExport`。
  */
 const handleExport = async (): Promise<void> => {
   const targets = exportTargets.value;
@@ -940,12 +941,50 @@ const handleExport = async (): Promise<void> => {
     clearSelection();
     // 勾选恰好覆盖全部条目时同样算「完整备份」：targets 恒是 rows 的子集，
     // 故条数相等即集合相等（id 唯一），不必再比对 id 序列。
-    if (targets.length === rows.value.length) await markBackupDone();
-    ElMessage.success(t('identity.export.success'));
+    if (targets.length === rows.value.length) {
+      await markBackupDone();
+      ElMessage.success(t('identity.export.success'));
+      return;
+    }
+    await confirmFullVaultExport(targets.length, rows.value.length);
   } catch (error) {
     logger.error('导出身份信息备份失败:', error);
     ElMessage.error(t('identity.export.failed'));
   }
+};
+
+/**
+ * 子集导出完成后，把「提醒为什么还在」说清并给一步到位的出口
+ *
+ * 这是用户反馈里最炸的一条：动作真的成功了（文件已落盘），徽标却纹丝不动，而屏上没有
+ * 任何一句话解释它不算数——体感就成了「备份了还在催」。这里补上差额与出路：确认后再走一遍
+ * `handleExport`，此刻选择已清空、作用域自然覆盖全库，提醒按既有判据清掉。
+ *
+ * 复验不省：每一次导出都过一次主密码，是本仓对导出链路的既有不变量（e2e 也钉着这条），
+ * 复用上一次输入的明文去签第二份文件，等于把明文的多活时间交到一个「用户什么时候点按钮」
+ * 都说不准的等待上。
+ *
+ * 文案用 `h()` 组装而不是 `dangerouslyUseHTMLString`：条数是运行时插值，拼 HTML 就是把
+ * 数字送进 innerHTML，而这两行本就是纯文本，没有任何需要富格式化的部分。样式写成内联，
+ * 因为 messagebox 挂在 `document.body` 下，本组件的 scoped 样式选不到它。
+ */
+const confirmFullVaultExport = async (exported: number, total: number): Promise<void> => {
+  const goFullExport = await ElMessageBox.confirm(
+    h('div', { style: 'display: flex; flex-direction: column; gap: 8px;' }, [
+      h('p', t('identity.export.partialLead', { exported, total, remaining: total - exported })),
+      h('p', { style: 'color: var(--aph-text-secondary);' }, t('identity.export.partialNote')),
+    ]),
+    t('identity.export.partialTitle', { exported, total }),
+    {
+      confirmButtonText: t('identity.export.exportAll', { total }),
+      cancelButtonText: t('identity.export.keepPartial'),
+      type: 'info',
+    },
+  )
+    .then(() => true)
+    .catch(() => false);
+  if (!goFullExport) return;
+  await handleExport();
 };
 
 /**
