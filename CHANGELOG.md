@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.25.0](https://github.com/liaolongdong/account-password-helper/compare/v3.24.2...v3.25.0) (2026-12-30)
+
+
+### Features
+
+* **options:** 备份徽标改用状态灯报档位，告警色不再铺满整枚 chip ([50d5797](https://github.com/liaolongdong/account-password-helper/commit/50d5797b6aa92b2483d422145c3fe07cf7eb231d))
+* **options:** 备份徽标点开改为两库操作面板，逐行给出各自的导出入口 ([43bff5b](https://github.com/liaolongdong/account-password-helper/commit/43bff5bb7892249767f49c440736d0d1c0a240c3))
+* **options:** 备份提醒降噪并把待备份横幅点名到库 ([34d8cb3](https://github.com/liaolongdong/account-password-helper/commit/34d8cb31185d64ee120d57cb65ef35f1bf06f647))
+* **options:** 备份补齐那一刻给一次落袋反馈，首次成功备份说明文件仍在同一块盘上 ([4e31bb2](https://github.com/liaolongdong/account-password-helper/commit/4e31bb2aba2286d12e950253f9fa018a737c29d4))
+* **options:** 延后的待备份横幅说清安静到哪天，并给一步不换档的撤销 ([83c1df7](https://github.com/liaolongdong/account-password-helper/commit/83c1df78e580cc49f594b0e63cd340140b282bd4))
+* **options:** 待备份横幅点名到库，另一库也欠时给一行它自己的导出入口 ([cf31616](https://github.com/liaolongdong/account-password-helper/commit/cf31616708442677048d01b8482bc26de1f422e3))
+* **options:** 横幅轻提醒改成可选节奏，「改过没备」给一个能落盘的延后出口 ([4c01e1b](https://github.com/liaolongdong/account-password-helper/commit/4c01e1baee99441e9d7208de805332e9bc5985b1))
+* **options:** 身份库子集导出说清差额，并接一步「改为导出全部」 ([c895a02](https://github.com/liaolongdong/account-password-helper/commit/c895a02433237b552bbf0d1cead3cd333a41f339))
+
+
+### Bug Fixes
+
+* **content:** 个人信息字段标签回退跳过注释节点，聚焦不再抛 querySelector 错误 ([a9fa06a](https://github.com/liaolongdong/account-password-helper/commit/a9fa06a6b254b19f413bfec5d46e46719c04efc0))
+* **content:** 原生复选框勾选态参考可视载体，填充不再取消已勾选的「记住账号」 ([bff0f2d](https://github.com/liaolongdong/account-password-helper/commit/bff0f2d35ef1330326650d684db909e8b8e5db48))
+* **inline-fill:** 钥匙图标按眼睛按钮压进字段的实际宽度避让 ([fbd6289](https://github.com/liaolongdong/account-password-helper/commit/fbd6289bab315e59c8d857f9d376a08b8a2e4bdf))
+
 ## [3.24.2](https://github.com/liaolongdong/account-password-helper/compare/v3.24.1...v3.24.2) (2026-12-16)
 
 
