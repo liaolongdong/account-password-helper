@@ -609,7 +609,7 @@ const backupChipDetail = computed(() => describeBackupChipDetail(props.backupChi
   min-width: 0;
 }
 
-/* 备份徽标：与会话徽标同族的半透明 chip，四档颜色由 level 类名切换。
+/* 备份徽标：与会话徽标同族的半透明 chip，四档共一枚底色，档位全部落在左侧状态灯上。
    与会话徽标的关键差别是**不脉冲**——它表达的是天级状态，常驻动画只会变成噪音；
    只有 `critical`（从未备份）允许一次轻呼吸，且随 reduced-motion 关闭。
    档位同时改文字（从未备份 / 待备份 / N 天未备份 / N 天前已备份），颜色不是唯一通道。 */
@@ -658,11 +658,18 @@ const backupChipDetail = computed(() => describeBackupChipDetail(props.backupChi
   font-variant-numeric: tabular-nums;
 }
 
-/* 状态灯三档色。取值全部来自本文件既有先例，不新造调色板：
+/* 状态灯四档。取值全部来自本文件既有先例，不新造调色板：
    - `ok` 绿用会话徽标状态灯的 #86efac（同一枚半透明蓝底 chip 上，#67c23a 那种中绿会被
      背景吃掉、和紧邻的会话绿灯明显不同族）；
    - `warning` 橙保留 #e6a23c 但加一圈体检圆点同款的白色描边，让它在渐变蓝上分得开；
-   - `urgent` / `critical` 直接把整枚 chip 换成橙底 / 红底，状态灯转为纯白点。 */
+   - `urgent` / `critical` 用 #f56c6c，靠「尺寸 + 描边浓度 + 呼吸」往上加一级。
+
+   徽标底色原本是 urgent 橙底、critical 红底，用户反馈「提醒太频繁」里就包含这块一直在喊的
+   告警色——头部同时挂着会话倒计时和锁定按钮，一枚 32px 高的实心橙/红色块会把整行读成「出事了」。
+   改成中性底 + 状态灯告警（与安全体检那颗圆点同一套语言）后，档位仍可一眼读出，因为色相这次落在
+   真正有意义的那条线上：琥珀=期间没改过、没有新数据要丢（stale），红=有东西正冒着丢失的风险
+   （pending / never），与 changeDetection 的 isVerdictOwedNow 同一判据；urgent 与 critical 之间
+   再叠尺寸、外环与呼吸，唯一的动态通道只留给「完全没有退路」这一档。 */
 .backup-chip__dot {
   width: 6px;
   height: 6px;
@@ -676,58 +683,43 @@ const backupChipDetail = computed(() => describeBackupChipDetail(props.backupChi
   box-shadow: 0 0 0 2px rgb(255 255 255 / 35%);
 }
 
-/* 紧迫与危急两档改整枚 chip 的底色，必须写在 `--warning` 之后以覆盖同名属性 */
-.backup-chip--urgent {
-  color: #fff;
-  background: rgb(230 162 60 / 85%);
-  border-color: rgb(255 255 255 / 45%);
-}
-
-/* hover 不得冲掉档位色。
-   `.backup-chip:hover` 是 (0,2,0)，高于 `.backup-chip--urgent` 的 (0,1,0)，所以原先一悬停，
-   橙/红底就被换成 22% 半透明白——「待备份」变浅蓝，状态只剩文字在表达。
-   这两条与基础 hover 同特异性，靠「写在档位规则之后」由源码顺序取胜：hover 只提亮边框，
-   底色保持本档并略微加实，投影仍由基础 hover 提供（这里不声明即不覆盖）。 */
-.backup-chip--urgent:hover {
-  background: rgb(230 162 60 / 95%);
-  border-color: rgb(255 255 255 / 60%);
-}
-
-.backup-chip--critical:hover {
-  background: rgb(245 108 108 / 95%);
-  border-color: rgb(255 255 255 / 60%);
-}
-
 .backup-chip--urgent .backup-chip__dot {
-  background: #fff;
-  box-shadow: none;
-}
-
-.backup-chip--critical {
-  color: #fff;
-  background: rgb(245 108 108 / 85%);
-  border-color: rgb(255 255 255 / 45%);
-  animation: backup-chip-breathe 3s ease-in-out infinite;
+  width: 7px;
+  height: 7px;
+  background: #f56c6c;
+  box-shadow: 0 0 0 2px rgb(255 255 255 / 60%);
 }
 
 .backup-chip--critical .backup-chip__dot {
-  background: #fff;
-  box-shadow: none;
+  width: 8px;
+  height: 8px;
+  background: #f56c6c;
+  box-shadow:
+    0 0 0 2px rgb(255 255 255 / 60%),
+    0 0 0 4px rgb(245 108 108 / 30%);
+  animation: backup-chip-breathe 3s ease-in-out infinite;
 }
 
+/* 呼吸画在点上而不是整枚 chip 上：keyframes 会整条覆盖 box-shadow，所以白色描边与静止时那圈
+   淡红外环都必须在每一帧里重写一遍，否则动画一开始就把静止态吃掉。外环静止时也在，
+   是为了 reduced-motion 下 urgent 与 critical 仍分得开——只差 1px 尺寸太弱，不能当唯一通道。 */
 @keyframes backup-chip-breathe {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgb(245 108 108 / 35%);
+    box-shadow:
+      0 0 0 2px rgb(255 255 255 / 60%),
+      0 0 0 4px rgb(245 108 108 / 30%);
   }
 
   50% {
-    box-shadow: 0 0 0 5px rgb(245 108 108 / 0%);
+    box-shadow:
+      0 0 0 2px rgb(255 255 255 / 60%),
+      0 0 0 6px rgb(245 108 108 / 0%);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .backup-chip--critical {
+  .backup-chip--critical .backup-chip__dot {
     animation: none;
   }
 }

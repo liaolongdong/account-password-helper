@@ -230,7 +230,9 @@ const dotClass = (vault: BackupVaultKind): string => {
 }
 
 /* 白底面板上的状态灯：取 EP 语义色（与横幅底色同一族），不用徽标里那支 #86efac——
-   它靠半透明蓝底才立得住，落到白底上对比度不够。空库用中性灰，不报平安也不报警。 */
+   它靠半透明蓝底才立得住，落到白底上对比度不够。空库用中性灰，不报平安也不报警。
+   色相分界与头部徽标一致：琥珀=期间没改过（stale），红=有新数据正冒着丢失（pending / never），
+   面板里 urgent 与 critical 都是红点，靠每行自己的状态文字区分，不再多造一档颜色。 */
 .backup-chip-panel__dot {
   flex-shrink: 0;
   width: 8px;
@@ -243,12 +245,16 @@ const dotClass = (vault: BackupVaultKind): string => {
   background: var(--el-color-success);
 }
 
-.backup-chip-panel__dot--warning,
-.backup-chip-panel__dot--urgent {
+.backup-chip-panel__dot--warning {
   background: var(--el-color-warning);
+}
+
+.backup-chip-panel__dot--urgent {
+  background: var(--el-color-danger);
 }
 
 .backup-chip-panel__dot--critical {
   background: var(--el-color-danger);
+  box-shadow: 0 0 0 3px var(--el-color-danger-light-8);
 }
 </style>
