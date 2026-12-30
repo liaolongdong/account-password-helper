@@ -114,15 +114,18 @@
       "fast-uri": "~3.1.9",
       "undici": "^8.12.2",
       "firefox-profile": "~4.7.1",
-      "minimatch": "^11.0.8",
-      "vite": "~8.2.4",
+      "minimatch": "^11.0.25",
+      "vite": "~8.2.6",
       "css-what": "~8.1.0",
       "cross-spawn": "~7.1.1",
-      "node-forge": "~1.4.4",
+      "node-forge": "^1.5.0",
       "esbuild": "~0.28.1",
       "colord": "~2.9.4",
       "zod": "^4.6.6",
-      "semver": "~7.8.6"
+      "semver": "~7.8.6",
+      "parse5": "~8.1.1",
+      "domutils": "^4.1.0",
+      "postcss-selector-parser": "^7.1.8"
     }
   },
   "lint-staged": {
