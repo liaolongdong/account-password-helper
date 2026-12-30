@@ -56,6 +56,7 @@
         :backup-chip="backupChip"
         :backup-land-tick="backupLandTick"
         :reminder-cadence="backupReminder.cadence"
+        :reminder-snooze-until="bannerSnoozeUntil"
         :lock-loading="clearSessionLoading"
         @add-password="openAddDialogWithActiveTab"
         @open-health="openHealthDialog"
@@ -65,6 +66,7 @@
         @open-shortcuts="showShortcutDialog = true"
         @data-command="handleDataCommand"
         @reminder-cadence-change="handleReminderCadenceChange"
+        @reminder-snooze-resume="handleBackupNudgeResume"
         @settings-command="handleSettingsCommand"
         @open-personalization="openPersonalizationDialog"
         @open-tour="replayTour"
@@ -493,13 +495,14 @@ import { findDuplicateIdentity } from '@/utils/identity/dedup';
 import { MAX_IDENTITIES } from '@/utils/identity/constants';
 import { getIdentityCrudErrorCode } from '@/utils/storage/identityCrud';
 import { exportEncryptedBackup } from '@/utils/backupExport';
-import { decideBackupNudge } from '@/utils/backup/changeDetection';
+import { bannerSnoozeDisclosure, decideBackupNudge } from '@/utils/backup/changeDetection';
 import type { BackupReminderCadence } from '@/utils/backup/changeDetection';
 import { readBackupNudgeDismissed, writeBackupNudgeDismissed } from '@/utils/backup/nudgeDismissal';
 import {
   AUTO_SILENCE_MS_OF_CADENCE,
   BACKUP_NUDGE_SNOOZE_MS,
   getBackupReminderState,
+  resumeBackupNudge,
   setBackupReminderCadence,
   snoozeBackupNudge,
 } from '@/utils/storage/backupReminder';
@@ -1487,6 +1490,31 @@ const handleBackupNudgeSnooze = (): void => {
 const handleReminderCadenceChange = (cadence: BackupReminderCadence): void => {
   backupReminder.value = { cadence, snoozedUntil: null };
   void setBackupReminderCadence(cadence);
+};
+
+/**
+ * 面板要披露的延后截止：只有「每次改动」档配着未到期、且此刻真正生效的静默时才非空
+ *
+ * 手动延后与 `weekly` 的自动静默共用 `snoozedUntil`，所以点完「7 天内不再提示」之后，面板上
+ * 高亮的仍是「每次改动」——屏上说自己很吵、实际一声不吭，而且没有反悔入口。判据放在
+ * `bannerSnoozeDisclosure` 而不是这里：面板与单测要的是同一条规则，写两遍迟早漂移。
+ * 出声结果是它的输入之一：`never` 那一档不吃静默，横幅正在响的时候那句「安静到 X 日」就成了假话。
+ */
+const bannerSnoozeUntil = computed(() =>
+  bannerSnoozeDisclosure(backupNudge.value, { ...backupReminder.value, now: Date.now() }),
+);
+
+/**
+ * 撤销延后：先改内存让横幅当场回来、面板那行当场消失，再落盘
+ *
+ * 与 `handleBackupNudgeSnooze` 是同一步操作的反向，因此同口径：内存先行保证当场有反馈，
+ * 落盘失败最多是被下次启动按存储里的旧值纠正（那行重新出现），不会留下「屏上说安静、
+ * 实际天天弹」这种反方向的谎。这里绝不能用 `setBackupReminderCadence` 代劳——那会顺手把
+ * 用户选好的 `weekly` 改回 `strict`，而他撤销的只是延后。
+ */
+const handleBackupNudgeResume = (): void => {
+  backupReminder.value = { ...backupReminder.value, snoozedUntil: null };
+  void resumeBackupNudge();
 };
 
 /**

@@ -5,6 +5,7 @@ import {
   BACKUP_NUDGE_SNOOZE_MS,
   getBackupReminderState,
   normalizeBackupReminderState,
+  resumeBackupNudge,
   setBackupReminderCadence,
   snoozeBackupNudge,
 } from '@/utils/storage/backupReminder';
@@ -89,6 +90,26 @@ describe('backupReminder 存储', () => {
     (globalThis as any).chrome.storage.local.get.mockRejectedValue(new Error('storage unavailable'));
 
     await snoozeBackupNudge(4_000);
+
+    expect((globalThis as any).chrome.storage.local.set).not.toHaveBeenCalled();
+  });
+
+  it('撤销延后只清截止时间：用户选的节奏一位都不动', async () => {
+    (globalThis as any).chrome.storage.local.get.mockResolvedValue({
+      [STORAGE_KEYS.BACKUP_REMINDER_STATE]: { cadence: 'weekly', snoozedUntil: 4_000 },
+    });
+
+    await resumeBackupNudge();
+
+    expect((globalThis as any).chrome.storage.local.set).toHaveBeenCalledWith({
+      [STORAGE_KEYS.BACKUP_REMINDER_STATE]: { cadence: 'weekly', snoozedUntil: null },
+    });
+  });
+
+  it('撤销时读失败就放弃写入——把降级出来的默认档写回去等于替用户改回 strict', async () => {
+    (globalThis as any).chrome.storage.local.get.mockRejectedValue(new Error('storage unavailable'));
+
+    await resumeBackupNudge();
 
     expect((globalThis as any).chrome.storage.local.set).not.toHaveBeenCalled();
   });

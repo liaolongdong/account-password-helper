@@ -64,6 +64,30 @@
       <p class="backup-chip-panel__cadence-hint">
         {{ t('options.backupChip.cadenceHint') }}
       </p>
+      <!-- 延后与节奏共用同一个字段，所以「每次改动」高亮着、横幅却一声不吭，而且屏上没有任何
+           地方能反悔——想撤销只能靠切一档再切回来。这一行把那段隐藏的静默期说出口并给一步撤销。
+           只在「每次改动」档、且横幅此刻确实没响时出现（判据见 `bannerSnoozeDisclosure`）：
+           另外两档的控件自己已经解释了现在为什么不弹，再补一句只会变成面板里的第三行状态。 -->
+      <p
+        v-if="snoozedUntil"
+        class="backup-chip-panel__snoozed"
+      >
+        <span class="backup-chip-panel__snoozed-text">
+          {{
+            t('options.backupChip.snoozedUntil', {
+              days: BACKUP_NUDGE_SNOOZE_DAYS,
+              date: formatDate(snoozedUntil),
+            })
+          }}
+        </span>
+        <el-button
+          link
+          size="small"
+          @click="$emit('resumeSnooze')"
+        >
+          {{ t('options.backupChip.snoozeResume') }}
+        </el-button>
+      </p>
     </div>
   </div>
 </template>
@@ -73,6 +97,8 @@ import { useI18n } from '@/utils/i18n';
 import type { BackupChipState, BackupReminderCadence, BackupVaultKind } from '@/utils/backup/changeDetection';
 import { backupLevelOfVerdict } from '@/utils/backup/changeDetection';
 import { describeBackupActionLabel, describeVaultBackupState, vaultLabelOf } from '@/utils/backup/backupStateText';
+import { BACKUP_NUDGE_SNOOZE_DAYS } from '@/utils/storage/backupReminder';
+import { formatDate } from '@/utils/dateFormat';
 
 /**
  * 备份徽标的两库操作面板
@@ -92,6 +118,15 @@ const props = defineProps<{
   chip: BackupChipState;
   /** 当前横幅提醒节奏（回显用户上一次的选择） */
   cadence: BackupReminderCadence;
+  /**
+   * 此刻确实正在被静默、且面板上没有别的控件能解释它的延后截止；null 表示无需披露
+   *
+   * 判据在 `bannerSnoozeDisclosure`，由页面层连同本拍的出声结果一起算好喂进来：本组件因此不需要
+   * 知道「哪一档该披露、横幅响着时不披露」这两条规则，也不会出现面板与横幅各判一次静默——
+   * 「从未备份」那一档不吃延后，此时若仍念一句「安静到 X 日」就是当着用户的面撒谎。
+   * 传进来的是一个纯时间戳，这里只负责念出日期。
+   */
+  snoozedUntil: number | null;
 }>();
 
 /**
@@ -104,6 +139,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   action: [vault: BackupVaultKind];
   cadenceChange: [cadence: BackupReminderCadence];
+  /** 用户要撤销那次延后：只交出「把静默收掉」这一步，落盘与内存都在页面层 */
+  resumeSnooze: [];
 }>();
 
 const { t } = useI18n();
@@ -212,6 +249,25 @@ const dotClass = (vault: BackupVaultKind): string => {
   font-size: 12px;
   line-height: 1.5;
   color: var(--aph-text-secondary);
+}
+
+/* 延后回显是一段「现在正处于什么状态」，不是第三档说明文字，所以取主文本色；
+   撤销入口跟在句尾，随文字换行而不与日期串挤成两行。 */
+.backup-chip-panel__snoozed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  align-items: baseline;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--aph-text-primary);
+}
+
+.backup-chip-panel__snoozed :deep(.el-button.is-link) {
+  height: auto;
+  padding: 0;
+  font-size: 12px;
 }
 
 /* 三档标签各 4 个汉字，等宽排布比自然宽度整齐，也不会让最宽那档看着像当前选项 */

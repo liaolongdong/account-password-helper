@@ -60,8 +60,10 @@
           <BackupChipPanel
             :chip="backupChip"
             :cadence="reminderCadence"
+            :snoozed-until="reminderSnoozeUntil"
             @action="handleBackupAction"
             @cadence-change="$emit('reminderCadenceChange', $event)"
+            @resume-snooze="$emit('reminderSnoozeResume')"
           />
         </el-popover>
         <button
@@ -449,6 +451,8 @@ const props = defineProps<{
   backupChip: BackupChipState;
   /** 当前横幅提醒节奏：透传给徽标面板的降噪控件，本组件不解释也不落盘它 */
   reminderCadence: BackupReminderCadence;
+  /** 面板要披露的延后截止（null = 不披露）：同样只是透传，判据在页面层算 */
+  reminderSnoozeUntil: number | null;
   /**
    * 本页会话内「备份补齐」的累计次数（由 `useBackupChip` 数出来，初值 0）
    *
@@ -469,6 +473,8 @@ const emit = defineEmits<{
   dataCommand: [command: string];
   /** 徽标面板改了横幅提醒节奏（落盘与判据都在页面层，本组件只把这一步选择交出去） */
   reminderCadenceChange: [cadence: BackupReminderCadence];
+  /** 徽标面板点了「撤销延后」：本组件同样只交出这一步，不碰存储也不解释它 */
+  reminderSnoozeResume: [];
   /** 安全设置菜单项点击 */
   settingsCommand: [command: string];
   /** 打开偏好设置弹窗 */

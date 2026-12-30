@@ -18,9 +18,10 @@ import {
   isBackupRelevantIdentityChange,
   isBackupRelevantPasswordChange,
   decideBackupNudge,
+  bannerSnoozeDisclosure,
   isKeyRotationBatch,
 } from '@/utils/backup/changeDetection';
-import type { BackupChipState, BackupNudgeGate } from '@/utils/backup/changeDetection';
+import type { BackupChipState, BackupNudgeGate, BackupNudgePlan } from '@/utils/backup/changeDetection';
 import { isMetadataOnlyChange } from '@/utils/storage/passwordCrud';
 
 /** 基准时刻（判据只做差值比较，取一个真实量级的毫秒时间戳即可） */
@@ -412,5 +413,70 @@ describe('decideBackupNudge（会话内轻提醒的出声判据）', () => {
     expect(
       decideBackupNudge({ chip: chipState({ visible: false }), mutatedThisSession: true, reminder: gate() }),
     ).toBeNull();
+  });
+});
+
+describe('bannerSnoozeDisclosure（面板那句「安静到哪天」的披露判据）', () => {
+  const gate = (overrides: Partial<BackupNudgeGate> = {}): BackupNudgeGate => ({
+    cadence: 'strict',
+    snoozedUntil: null,
+    now: T0,
+    ...overrides,
+  });
+  const plan = (overrides: Partial<BackupNudgePlan> = {}): BackupNudgePlan => ({
+    state: 'stale',
+    days: 3,
+    vault: 'passwords',
+    otherVault: null,
+    ...overrides,
+  });
+
+  it('「每次改动」档 + 未到期的延后 → 交出截止，供面板回显并给一步撤销', () => {
+    expect(bannerSnoozeDisclosure(null, gate({ snoozedUntil: T0 + 600_000 }))).toBe(T0 + 600_000);
+  });
+
+  it('没有延后、或延后已到期 → 不披露', () => {
+    expect(bannerSnoozeDisclosure(null, gate())).toBeNull();
+    // 到期即让位：横幅下一拍会自己回来，此时留一行「安静到昨天」是在描述一个已经过去的状态
+    expect(bannerSnoozeDisclosure(null, gate({ snoozedUntil: T0 - 1 }))).toBeNull();
+    expect(bannerSnoozeDisclosure(null, gate({ snoozedUntil: T0 }))).toBeNull();
+  });
+
+  it('另外两档不披露：控件自己解释了为什么不弹，weekly 的延后也非用户所点', () => {
+    for (const cadence of ['weekly', 'bannerOff'] as const) {
+      expect(
+        bannerSnoozeDisclosure(null, gate({ cadence, snoozedUntil: T0 + 600_000 })),
+        `${cadence} 档下这行字会和一个当场失效的撤销按钮一起出现`,
+      ).toBeNull();
+    }
+  });
+
+  it('横幅此刻正响 → 绝不披露：`never` 不吃静默，同行那句「安静到 X 日」是假话', () => {
+    const live = gate({ snoozedUntil: T0 + 600_000 });
+    expect(
+      bannerSnoozeDisclosure(plan({ state: 'never', days: 0 }), live),
+      '「从未备份」横幅与「安静到 X 日」同屏出现，等于当着用户的面撒谎',
+    ).toBeNull();
+    expect(bannerSnoozeDisclosure(plan(), live)).toBeNull();
+  });
+
+  it('与 decideBackupNudge 口径互斥：披露非空的每一拍横幅必不出声，反之亦然', () => {
+    const live = gate({ snoozedUntil: T0 + 600_000 });
+    // 改过没备（urgent）被延后吃掉 → 该披露
+    const silenced = decideBackupNudge({
+      chip: chipState({ level: 'urgent' }),
+      mutatedThisSession: true,
+      reminder: live,
+    });
+    expect(silenced).toBeNull();
+    expect(bannerSnoozeDisclosure(silenced, live)).not.toBeNull();
+    // 从未备份（critical）不吃静默 → 横幅响，披露必须让位
+    const sounding = decideBackupNudge({
+      chip: chipState({ level: 'critical' }),
+      mutatedThisSession: false,
+      reminder: live,
+    });
+    expect(sounding, 'critical 被延后挡掉是另一条既有不变量，此处顺带守住').not.toBeNull();
+    expect(bannerSnoozeDisclosure(sounding, live)).toBeNull();
   });
 });

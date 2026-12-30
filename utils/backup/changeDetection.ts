@@ -345,6 +345,36 @@ export function isSilencedByNudgeGate({ cadence, snoozedUntil, now }: BackupNudg
 }
 
 /**
+ * 面板上需要单独披露的延后截止：只在「节奏说的是每次改动、横幅此刻确实安静」时非空
+ *
+ * 手动延后与 `weekly` 的自动静默共用 `snoozedUntil` 一个字段（见
+ * `utils/storage/backupReminder`），于是点完「7 天内不再提示」之后，面板底部的单选控件仍然
+ * 高亮在「每次改动」上——界面在说自己很吵，实际一声不吭，而且屏上没有任何地方能反悔。
+ * 本函数把那段隐藏的静默期交出去，供面板写出「安静到哪天」并给一枚撤销入口。
+ *
+ * 只在 `strict` 档披露，另外两档刻意不披露：`weekly` / `bannerOff` 的控件本身已经解释了
+ * 「现在为什么不弹」，再补一句就成了面板里的第三行状态；而 `weekly` 档下撤销延后会在横幅
+ * 下次出现时被自动静默立刻写回来，给一个当场失效的按钮比不给更糟。`strict` 档的自动静默
+ * 时长是 `null`，所以这里的非值一定出自用户自己点的那枚「7 天内不再提示」，措辞可以放心地
+ * 指向他这一次操作。
+ *
+ * 横幅此刻正在响时一律不披露：`never` 那一档不吃静默（见 `decideBackupNudge`），所以「从未备份」
+ * 的横幅会照常出现在同一屏上，此时说一句「横幅安静到 X 日」是句当着用户面的假话。把已经算好的
+ * 出声结果作为条件接进来，回显与横幅就不可能各判一次——这条判据若只写在页面层，漂移只会由人眼发现。
+ *
+ * @param nudge 同一拍 `decideBackupNudge` 的结果，非空表示横幅此刻正显示着
+ * @param gate 与静默门同一份输入：用户选的节奏 + 延后截止 + 当前时间
+ * @returns 仍在生效、且此刻确实正在起作用的延后截止时间戳；无需披露时为 null
+ */
+export function bannerSnoozeDisclosure(
+  nudge: BackupNudgePlan | null,
+  { cadence, snoozedUntil, now }: BackupNudgeGate,
+): number | null {
+  if (cadence !== 'strict' || nudge !== null) return null;
+  return snoozedUntil !== null && snoozedUntil > now ? snoozedUntil : null;
+}
+
+/**
  * 轻提醒的出声判据（横幅只在调用方允许时才渲染，这里只回答「该不该、说什么」）。
  *
  * - `critical`：一次都没通过自检导出过（换机 / 重装 / 误删时零退路），持续提示；

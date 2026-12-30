@@ -14,7 +14,9 @@
  * 5. 换档清掉待生效的延后，内存与落盘两侧同口径；
  * 6. 横幅两档各一枚出口：`never` 只关本次、`stale` 才给 N 天延后；
  * 7. 文案念出的天数与真正生效的毫秒同源，且占位符真的进了两套语言；
- * 8. 面板与横幅都不自己落盘：节奏只是受控 prop + 一次上抛，键名只登记在 storage.local 段。
+ * 8. 面板与横幅都不自己落盘：节奏只是受控 prop + 一次上抛，键名只登记在 storage.local 段；
+ * 9. 延后可反悔：手动延后与 weekly 的自动静默共用同一字段，所以「延后中」必须回显出截止日并给一步撤销，
+ *    且撤销只清静默、不改用户选的档——否则面板 radios 会在用户没碰它的情况下换档。
  */
 import { describe, expect, it } from 'vitest';
 import { extractSpecifiers, functionBody, readSource } from '../helpers/architectureScan';
@@ -28,6 +30,18 @@ const STORAGE = 'utils/storage/backupReminder.ts';
 const STORAGE_KEYS = 'utils/storageKeys.ts';
 const ZH_OPTIONS = 'utils/i18n/locales/zh-CN/options.json';
 const EN_OPTIONS = 'utils/i18n/locales/en/options.json';
+
+/**
+ * 取语言包里某个键的**渲染后**文案
+ *
+ * 用 `JSON.parse` 而不是在原始 JSON 文本上跑正则：字符类 `[^"]*` 跨不过转义引号 `\"`，
+ * 于是「说明里必须保住某句话」会因为引号写得正确而变红，逼着人放宽正则或改写文案去迁就守卫。
+ */
+const localeText = (file: string, key: string): string => {
+  const messages = JSON.parse(readSource(file)) as Record<string, string>;
+  expect(messages, `${file} 缺少 ${key}`).toHaveProperty(key);
+  return messages[key];
+};
 
 describe('降噪判据的边界', () => {
   it('扫描面读到了被测源文件（守卫不得静默空跑）', () => {
@@ -173,14 +187,95 @@ describe('呈现层不落盘', () => {
     expect(readSource('utils/backup/nudgeDismissal.ts')).toContain('SESSION_MEMORY_KEYS.BACKUP_NUDGE_DISMISSED');
   });
 
-  it('三档标签与说明中英两套齐全，说明里保留了「徽标照实显示」这条承诺', () => {
+  it('三档标签与说明中英两套齐全，说明里保留了「徽标照实显示」与「那一档怎么收起」两句承诺', () => {
     for (const key of ['cadenceLabel', 'cadenceStrict', 'cadenceWeekly', 'cadenceOff', 'cadenceHint']) {
       for (const file of [ZH_OPTIONS, EN_OPTIONS]) {
-        expect(readSource(file), `${file} 缺少 options.backupChip.${key}`).toContain(`"options.backupChip.${key}"`);
+        expect(localeText(file, `options.backupChip.${key}`), `${file} 的该档文案是空串`).not.toBe('');
       }
     }
-    // 这句说明是降噪的安全代价的披露位：改了判据却没改它，用户会以为降噪也藏掉了状态
-    expect(readSource(ZH_OPTIONS)).toMatch(/"options\.backupChip\.cadenceHint":\s*"[^"]*徽标[^"]*"/);
-    expect(readSource(EN_OPTIONS)).toMatch(/"options\.backupChip\.cadenceHint":\s*"[^"]*badge[^"]*"/i);
+    for (const [file, badgeWord, sessionWord] of [
+      [ZH_OPTIONS, '徽标', '本次不再提示'],
+      [EN_OPTIONS, 'badge', 'Not this session'],
+    ] as const) {
+      // 这句说明是降噪的安全代价的披露位：改了判据却没改它，用户会以为降噪也藏掉了状态；
+      // 少了「本次不再提示」那句，从未备份那一档会被读成「换个档就能永远不弹」，而它其实挡不掉
+      const hint = localeText(file, 'options.backupChip.cadenceHint');
+      expect(hint, `${file} 的说明不再承诺徽标照实显示`).toContain(badgeWord);
+      expect(hint, `${file} 的说明不再交代「从未备份」那一档怎么收起`).toContain(sessionWord);
+    }
+  });
+});
+
+describe('延后可反悔', () => {
+  /** 提取 `export function` / `export async function` 的函数体（顶格 `}` 结束） */
+  const exportedFn = (source: string, name: string): string => {
+    const start = source.indexOf(`function ${name}(`);
+    expect(start, `源文件里找不到 ${name}：声明形状变了，本条守卫需要跟着重新确认`).toBeGreaterThan(-1);
+    const end = source.indexOf('\n}', start);
+    expect(end, `${name} 没有顶格 } 结尾：提取口径失配`).toBeGreaterThan(start);
+    return source.slice(start, end);
+  };
+
+  it('披露判据只认「每次改动」档、要求延后未过期，且横幅正响时闭嘴', () => {
+    const disclosure = exportedFn(readSource(DETECTION), 'bannerSnoozeDisclosure');
+    // 另外两档的控件自己解释了此刻为什么不弹，再补一句只会变成面板里的第三行状态
+    expect(
+      disclosure.indexOf("if (cadence !== 'strict'"),
+      '披露规则开始跨档：weekly 的自动静默会被念成用户自己点的延后',
+    ).toBeGreaterThan(-1);
+    // 过期判断必须在：过期延后该让横幅回来，而不是被一句「安静到 X 日」的旧话永久盖住
+    expect(disclosure, '披露不再校验过期：延后到期后面板还会谎称安静中').toContain('snoozedUntil > now');
+    // `never` 那一档不吃静默，横幅会跟这行字同时出现在屏上，「安静到 X 日」就成了当面撒谎
+    expect(disclosure, '披露不再看本拍的出声结果：从未备份时横幅照响，回显却在说它安静着').toContain('nudge !== null');
+  });
+
+  it('入口把判据算出的披露值喂给面板；撤销只清静默、不换档', () => {
+    const app = readSource(APP);
+    expect(app).toContain(':reminder-snooze-until="bannerSnoozeUntil"');
+    expect(app).toContain('@reminder-snooze-resume="handleBackupNudgeResume"');
+    expect(app, '回显不再由判据层按本拍出声结果计算：面板与横幅会各判一次静默，出现「写着安静、横幅照弹」').toContain(
+      'bannerSnoozeDisclosure(backupNudge.value, { ...backupReminder.value, now: Date.now() })',
+    );
+    const body = functionBody(app, 'handleBackupNudgeResume');
+    expect(body).toContain('backupReminder.value = { ...backupReminder.value, snoozedUntil: null };');
+    expect(body).toContain('void resumeBackupNudge();');
+    // 撤销延后不是改档：连节奏一起写会让单选控件在用户没碰它的情况下换到别的档
+    expect(body, '撤销延后顺带改了提醒节奏：用户选的档被静默覆盖').not.toContain('setBackupReminderCadence');
+  });
+
+  it('落盘侧读回后只清那一个字段，失败有日志（撤销静默失败等于没给退路）', () => {
+    const body = exportedFn(readSource(STORAGE), 'resumeBackupNudge');
+    expect(body, '撤销时整档重写：会把另一处刚写进去的节奏覆盖成内存里的旧值').toContain(
+      '{ ...current, snoozedUntil: null }',
+    );
+    expect(body, '撤销改成盲写常量：一旦键里增加新字段就会被这次写盘抹掉').toContain(
+      'readBackupReminderStateOrThrow()',
+    );
+    expect(body, '撤销失败无人知晓：用户点了「撤销延后」却什么都没发生时无从排查').toContain('logger.error(');
+  });
+
+  it('回显与撤销都走呈现层上抛：HeaderBar 仍只透传，面板不自己落盘', () => {
+    const header = readSource(HEADER_BAR);
+    expect(header).toContain(':snoozed-until="reminderSnoozeUntil"');
+    expect(header).toContain('@resume-snooze="$emit(\'reminderSnoozeResume\')"');
+    expect(header).not.toContain('bannerSnoozeDisclosure');
+    const panel = readSource(PANEL);
+    expect(panel.match(/\$emit\('resumeSnooze'\)/g)?.length, '撤销按钮被复制成了多处状态源').toBe(1);
+    expect(panel).toContain('snoozedUntil: number | null;');
+    // 允许注释里提一句判据的名字，不允许真的在面板里调它：那会让判据出现第二份实现
+    expect(panel, '面板开始自己算披露：静默规则出现第二处调用点').not.toMatch(/bannerSnoozeDisclosure\s*\(/);
+  });
+
+  it('延后回显的中英文案齐全，天数与日期都走插值', () => {
+    for (const file of [ZH_OPTIONS, EN_OPTIONS]) {
+      const readout = localeText(file, 'options.backupChip.snoozedUntil');
+      // 天数必须插值：写死「7 天」会在 BACKUP_NUDGE_SNOOZE_DAYS 调整那天变成谎话
+      expect(readout, `${file} 的回显把天数写死了`).toContain('{days}');
+      expect(readout, `${file} 的回显没有念出截止日期`).toContain('{date}');
+      expect(localeText(file, 'options.backupChip.snoozeResume')).not.toBe('');
+    }
+    // 撤销按钮不能只改文案，得真的绑在面板那条上抛事件上
+    expect(readSource(PANEL)).toContain("t('options.backupChip.snoozeResume')");
+    expect(readSource(PANEL)).toContain("t('options.backupChip.snoozedUntil'");
   });
 });

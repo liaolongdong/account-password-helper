@@ -24,8 +24,13 @@ import { templatedOf, textOf } from './i18n';
  *    必须照旧出声，且只给「本次不再提示」这一枚出口。它接在同一条用例的降噪断言之后跑：那时
  *    闸门已经生效，哪天有人把静默挪到 `critical` 之前，这里立刻变红——单测钉住了早退顺序，
  *    但「界面上真的一条都看不见」只有在浏览器里量得到。
+ * 6. **延后要看得见、也要退得回去**。手动延后与 `weekly` 的自动静默共用 `snoozedUntil` 一个字段，
+ *    于是点完「7 天内不再提示」之后，面板底部的单选控件仍高亮在「每次改动」上——屏上说自己很吵、
+ *    实际一声不吭，而且没有反悔入口（想撤销只能切一档再切回来，顺手把用户选的档改掉）。现在面板
+ *    念出「安静到 YYYY-MM-DD」并给一枚「撤销延后」。这里必须量到**撤销后横幅当场回来**：只断言那行
+ *    字消失，量的就是一个纯装饰；那行字消失得靠判据重算，而判据重算的唯一可见证据就是横幅回来了。
  *
- * 第 4、5 条的正对照都是同一个动作序列（刷新 → 等首屏落定 → 把变更时间戳往前推一格）：少了它，
+ * 第 4、5、6 条的正对照都是同一个动作序列（刷新 → 等首屏落定 → 把变更时间戳往前推一格）：少了它，
  * `toBe(false)` 与「监听链断了」是同一种绿。
  */
 
@@ -350,4 +355,42 @@ test('面板里选「不弹横幅」：改过没备被静音，从未备份照�
   await expect(shell(page), '从未备份被节奏静音了：等于替用户放弃唯一的退路').toBeVisible({ timeout: 15_000 });
   await expect(snoozeButton(page), '从未备份这一档不该提供 7 天延后：它只允许关掉本次').toHaveCount(0);
   await expect(dismissButton(page), '从未备份仍应保留「本次不再提示」').toBeVisible();
+});
+
+test('延后会在面板里念出截止日，也能一步撤销；撤销只收静默、不换档', async ({ optionsPage }) => {
+  test.setTimeout(240_000);
+  const page = optionsPage;
+  await revealStaleNudge(page);
+
+  await snoozeButton(page).click();
+  await expect(shell(page), '点了延后之后横幅应当退场').toBeHidden();
+
+  const readout = (panel: Locator) => panel.locator('.backup-chip-panel__snoozed');
+  const panel = await openBackupPanel(page);
+  await expect(readout(panel), '延后与节奏共用同一个字段，面板却只高亮「每次改动」：静默期没人说出口').toBeVisible();
+  // 只匹配日期形状，不断言具体某天：跨月边界上写死数字会偶发变红
+  await expect(readout(panel)).toContainText(/\d{4}-\d{2}-\d{2}/);
+
+  // 重启之后这行字必须在：它读的是落盘的 `snoozedUntil`，不是内存里那个刚点完就没了的标志
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await settleUnlockedList(page);
+  await dismissChecklist(page);
+  const reopened = await openBackupPanel(page);
+  await expect(readout(reopened), '延后没落盘：重开管理页就没人记得用户点过什么').toBeVisible();
+
+  // 正对照：延后仍在挡着横幅，所以下面「撤销之后横幅回来」才读得出含义（否则它本来就该在）
+  await bumpPasswordChange(page);
+  await expect(shell(page), '延后没挡住这一拍：撤销前后的差别就量不出来了').toBeHidden();
+
+  await reopened.getByRole('button', { name: textOf('options.backupChip.snoozeResume') }).click();
+
+  await expect(shell(page), '点了撤销延后之后横幅应当回来：那行字若不影响判据就只是个装饰').toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(readout(reopened), '撤销之后面板还在说安静中').toBeHidden();
+  // 撤销的是延后，不是用户选的档：单选控件必须仍停在「每次改动」，不能被他没碰过的地方改掉
+  await expect(
+    reopened.locator('.el-radio-button.is-active .el-radio-button__inner'),
+    '撤销延后顺带改了提醒节奏',
+  ).toContainText(textOf('options.backupChip.cadenceStrict'));
 });

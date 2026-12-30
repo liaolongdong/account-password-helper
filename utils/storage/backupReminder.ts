@@ -111,3 +111,21 @@ export async function snoozeBackupNudge(until: number): Promise<void> {
     logger.error('保存备份提醒延后截止失败:', error);
   }
 }
+
+/**
+ * 撤销待生效的延后，保留用户选的节奏（徽标面板上那枚「撤销延后」）
+ *
+ * 与 `snoozeBackupNudge` 对称：先读再合并，只把 `snoozedUntil` 收回 null。这里不能用
+ * `setBackupReminderCadence` 代替——那会把用户选好的 `weekly` 一并改回 `strict`，
+ * 而用户此刻要撤销的只是延后，不是节奏。读失败时放弃本次改动，理由与延后侧一致。
+ */
+export async function resumeBackupNudge(): Promise<void> {
+  try {
+    const current = await readBackupReminderStateOrThrow();
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.BACKUP_REMINDER_STATE]: { ...current, snoozedUntil: null },
+    });
+  } catch (error) {
+    logger.error('撤销备份横幅延后失败:', error);
+  }
+}
