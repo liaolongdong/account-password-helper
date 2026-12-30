@@ -227,6 +227,27 @@ export function hasPendingIdentityBackup(input: IdentityBackupPendingInput): boo
 const DAY_MS = 86_400_000;
 
 /**
+ * 徽标与轻提醒点名的库
+ *
+ * 抽出别名前，`'passwords' | 'identity'` 在本模块与消费方各写了六七遍。它看起来只是书写便利，
+ * 真正的问题是扩库：加第三份数据域时，字面量联合要逐处改，漏掉的那处**类型仍然通过**
+ * （两处都是同名字面量的子集），只在运行时把用户送去备错文件。
+ */
+export type BackupVaultKind = 'passwords' | 'identity';
+
+/**
+ * 库 → 备份文件形态（唯一一份映射）
+ *
+ * 两个库是两份互不覆盖的备份：`.aph` 走「数据管理 → 加密备份导出」，`.aphid` 只在个人信息库
+ * 弹窗里导出。提醒文案必须点名用户即将拿到的那个文件名，否则「导出了备份」与「备份里有没有
+ * 这份数据」在用户眼里是一回事。横幅与徽标面板都从这里取，各写一遍三元迟早漂移成一个假承诺。
+ */
+export const BACKUP_FILE_OF_VAULT: Record<BackupVaultKind, string> = {
+  passwords: '.aph',
+  identity: '.aphid',
+};
+
+/**
  * 徽标档位：严重度只由「有没有备份」与「备份后是否又改过」决定
  *
  * 档位刻意只到三档有色 + 一档隐藏，**不做「超过 2×下限再升红」**：红色在本仓已被
@@ -264,7 +285,7 @@ export interface BackupChipState {
   /** 徽标档位，取两库里最严重的一档 */
   level: BackupChipLevel;
   /** 决定档位的那一库，供文案与 `aria-label` 指明范围 */
-  worstVault: 'passwords' | 'identity';
+  worstVault: BackupVaultKind;
   /** 两库各自档位与天数，供 tooltip / `aria-label` 分行陈述，不让徽标替两个库撒一个统一的谎 */
   perVault: { passwords: BackupVaultChipDetail; identity: BackupVaultChipDetail };
   /** 距最差库上次备份的整天数；从未备份时为 null */
@@ -289,9 +310,9 @@ export interface BackupNudgePlan {
   /** `never` = 一次都没导出过已验证备份；`stale` = 改过数据但没备份 */
   state: 'never' | 'stale';
   days: number;
-  vault: 'passwords' | 'identity';
+  vault: BackupVaultKind;
   /** 另一库此刻同样欠着备份时一并点名；不需要提及时为 null */
-  otherVault: 'passwords' | 'identity' | null;
+  otherVault: BackupVaultKind | null;
 }
 
 /**
@@ -353,6 +374,20 @@ const VERDICT_TO_LEVEL: Record<Exclude<BackupVaultVerdict, 'hidden'>, BackupChip
 };
 
 /**
+ * 单库档位 → 颜色档（供徽标面板逐行着色）
+ *
+ * 不另起一张表：徽标整体取最差档、面板逐行取各自档，两处必须是同一份映射，否则
+ * 「徽标红、面板那行却绿」这种自相矛盾的显示没有测试能发现。`hidden`（空库）不着色，
+ * 由调用方决定该行怎么弱化。
+ *
+ * @param verdict 单个库的备份档位
+ * @returns 对应颜色档；空库为 null
+ */
+export function backupLevelOfVerdict(verdict: BackupVaultVerdict): BackupChipLevel | null {
+  return verdict === 'hidden' ? null : VERDICT_TO_LEVEL[verdict];
+}
+
+/**
  * 该档是否「现在就该催用户去备份」
  *
  * 与 `VERDICT_TO_LEVEL` 的 `never → critical` / `pending → urgent` 同一意图：只有「从未备份」
@@ -409,7 +444,7 @@ export function decideBackupChipState(input: {
     (identitySeverity === passwordSeverity &&
       (input.identity.lastBackupAt ?? Number.POSITIVE_INFINITY) <
         (input.passwords.lastBackupAt ?? Number.POSITIVE_INFINITY));
-  const worstVault: 'passwords' | 'identity' = identityIsWorst ? 'identity' : 'passwords';
+  const worstVault: BackupVaultKind = identityIsWorst ? 'identity' : 'passwords';
   const worstVerdict = identityIsWorst ? identity : passwords;
   const worstBackupAt = (identityIsWorst ? input.identity : input.passwords).lastBackupAt;
 

@@ -54,6 +54,9 @@
 import { computed } from 'vue';
 import { CircleCloseFilled, WarningFilled } from '@element-plus/icons-vue';
 import { useI18n } from '@/utils/i18n';
+import type { BackupVaultKind } from '@/utils/backup/changeDetection';
+import { BACKUP_FILE_OF_VAULT } from '@/utils/backup/changeDetection';
+import { vaultLabelOf } from '@/utils/backup/backupStateText';
 
 /**
  * 会话内备份轻提醒（R1）
@@ -70,9 +73,9 @@ const props = defineProps<{
   /** 距上次成功备份的整天数，仅 `stale` 档使用 */
   days: number;
   /** 欠的是哪一份备份：两库互不覆盖，文案必须点名对应的文件形态 */
-  vault: 'passwords' | 'identity';
+  vault: BackupVaultKind;
   /** 另一库此刻也到了该备份的时候（`never` / `pending`）；为空则不提第二份 */
-  otherVault?: 'passwords' | 'identity' | null;
+  otherVault?: BackupVaultKind | null;
 }>();
 
 defineEmits<{
@@ -83,19 +86,14 @@ defineEmits<{
 const { t } = useI18n();
 
 /**
- * 库 → 备份文件形态：密码库 `.aph`，个人信息库 `.aphid`（后者只在库内弹窗里导出）。
- * 主句与副句点名的是两个不同的库，必须共用这一份映射，各写一遍三元就会漂移。
+ * 库 → 备份文件形态与库名都取自 `utils/backup` 的公共口径：横幅与徽标面板点名的是同一件事，
+ * 各写一遍三元迟早漂移成「这边说 .aph、那边说 .aphid」。
  */
-const fileOf = (vault: 'passwords' | 'identity'): string => (vault === 'identity' ? '.aphid' : '.aph');
-const file = computed(() => fileOf(props.vault));
+const file = computed(() => BACKUP_FILE_OF_VAULT[props.vault]);
 
 /** 副句点名另一库，扩展名与库名都跟着那一个库走，不能沿用主句的那一套 */
-const otherVaultLabel = computed(() =>
-  props.otherVault === 'identity'
-    ? t('options.header.backupChipIdentityLabel')
-    : t('options.header.backupChipPasswordsLabel'),
-);
-const otherVaultFile = computed(() => fileOf(props.otherVault ?? props.vault));
+const otherVaultLabel = computed(() => vaultLabelOf(props.otherVault ?? props.vault));
+const otherVaultFile = computed(() => BACKUP_FILE_OF_VAULT[props.otherVault ?? props.vault]);
 </script>
 
 <style scoped>

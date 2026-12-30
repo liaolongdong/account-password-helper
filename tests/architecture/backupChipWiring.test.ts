@@ -21,6 +21,8 @@ const HEADER_BAR = 'components/options/HeaderBar.vue';
 const APP = 'entrypoints/options/App.vue';
 const CHIP_COMPOSABLE = 'composables/useBackupChip.ts';
 const NUDGE_BANNER = 'components/options/BackupNudgeBanner.vue';
+const BACKUP_CHIP_PANEL = 'components/options/BackupChipPanel.vue';
+const STATE_TEXT = 'utils/backup/backupStateText.ts';
 const DETECTION = 'utils/backup/changeDetection.ts';
 const ZH_OPTIONS = 'utils/i18n/locales/zh-CN/options.json';
 const EN_OPTIONS = 'utils/i18n/locales/en/options.json';
@@ -68,14 +70,21 @@ describe('徽标的成本边界', () => {
 });
 
 describe('徽标与轻提醒的出口', () => {
-  it('出口按「欠哪一份备份」分派，不把用户送去备错文件', () => {
+  it('徽标点开是逐库选，出口按用户点的那一库分派', () => {
     const header = readSource(HEADER_BAR);
     // 两个库是两份互不覆盖的备份：密码库走 `.aph` 导出，个人信息库的 `.aphid`
-    // 只在库内弹窗里。徽标因身份库亮红时若仍送到 `.aph`，用户照做后红色纹丝不动。
-    expect(header).toContain('@click="handleBackupChipClick"');
-    expect(header).toContain("if (props.backupChip.worstVault === 'identity') {");
+    // 只在库内弹窗里。原先「点徽标」由组件替用户猜哪一库（单路分派），猜错就是
+    // 备完一份红色纹丝不动；现在面板把两行摆出来，出口只跟着用户点的行走。
+    expect(header).toContain('v-model:visible="backupPanelOpen"');
+    expect(header).toContain('<BackupChipPanel');
+    expect(header).toContain('@action="handleBackupAction"');
+    expect(header).toContain("if (vault === 'identity') {");
     expect(header).toContain("emit('openIdentity');");
     expect(header).toContain("emit('dataCommand', 'backupExport');");
+    // 面板自身不得再去读存储或碰加密：它只消费徽标已经算好的 `perVault`
+    const panel = readSource(BACKUP_CHIP_PANEL);
+    expect(panel).toContain('chip: BackupChipState');
+    expect(panel).not.toMatch(/chrome\.storage|STORAGE_KEYS/);
 
     const app = readSource(APP);
     expect(app).toContain("if (backupNudge.value?.vault === 'identity') {");
@@ -83,17 +92,24 @@ describe('徽标与轻提醒的出口', () => {
     expect(app).toContain('@backup="handleBackupNudgeAction"');
   });
 
-  it('提醒文案点名对应的文件形态，不写死 .aph', () => {
-    const banner = readSource(NUDGE_BANNER);
-    // 库 → 扩展名只允许一份映射：主句与「下一份」副句点名的是两个库，各写一遍三元就会漂移。
-    expect(banner).toMatch(
-      /const fileOf = \(vault: 'passwords' \| 'identity'\)[^\n]*\n?[^\n]*identity' \? '\.aphid' : '\.aph'/,
+  it('提醒文案点名对应的文件形态，且库→扩展名全仓只有一份映射', () => {
+    // 徽标 tooltip / 面板按钮 / 横幅主句与副句点名的是同一批文件。此前 `.aph`/`.aphid`
+    // 的三元写在横幅里一份，面板再来一份就会各说各话——所以映射登记在判据模块，消费方只查表。
+    const detection = readSource(DETECTION);
+    expect(detection).toMatch(
+      /export const BACKUP_FILE_OF_VAULT: Record<BackupVaultKind, string> = \{\s*passwords: '\.aph',\s*identity: '\.aphid',/,
     );
-    expect(banner).toContain('fileOf(props.vault)');
-    expect(banner).toContain('fileOf(props.otherVault ?? props.vault)');
+    const banner = readSource(NUDGE_BANNER);
+    expect(banner).toContain('BACKUP_FILE_OF_VAULT[props.vault]');
+    expect(banner).toContain('BACKUP_FILE_OF_VAULT[props.otherVault ?? props.vault]');
+    expect(banner, '横幅又自己写了一遍三元映射').not.toContain("'.aphid' : '.aph'");
+    // 文件名要真的插进句子，而不是只算了没用
     expect(banner).toMatch(/t\('options\.backupNudge\.(never|stale)', \{[^}]*file[^}]*\}\)/);
+    expect(readSource(BACKUP_CHIP_PANEL)).toContain('describeBackupActionLabel(vault)');
     expect(readSource(ZH_OPTIONS)).toContain('导出一份 {file}');
     expect(readSource(EN_OPTIONS)).toContain('Export a {file}');
+    expect(readSource(ZH_OPTIONS)).toContain('options.backupChip.action": "导出 {file}"');
+    expect(readSource(EN_OPTIONS)).toContain('options.backupChip.action": "Export {file}"');
   });
 
   it('提醒不再宣称导出耗时：那是「派生次数 × 机器速度」的乘积，文案侧无法验证', () => {
@@ -172,13 +188,36 @@ describe('徽标与轻提醒的出口', () => {
     expect(app, '模板又直接改 ref：关闭只活到本次刷新').toContain('@dismiss="handleBackupNudgeDismiss"');
   });
 
-  it('状态不只靠颜色：徽标同时挂 title 与 aria-label，文案按档位分列', () => {
+  it('状态不只靠颜色：徽标挂 title 与 aria-label，面板逐行写状态，四档措辞一处定义', () => {
     const header = readSource(HEADER_BAR);
-    expect(header).toContain(':title="backupChipDetail"');
+    const stateText = readSource(STATE_TEXT);
+    // 面板开合后原生 tooltip 会与浮层重叠，所以 title 改说「点它做什么」；
+    // 「不只靠颜色」这条无障碍前提由 aria-label（两库明细）+ 面板逐行文字承担，仍然双通道。
+    expect(header).toContain(':title="t(\'options.header.backupChipTitle\')"');
     expect(header).toContain(':aria-label="t(\'options.header.backupChipAria\', { detail: backupChipDetail })"');
+    // 档位→措辞的表只准有一份，徽标与面板都从 `backupStateText` 取
+    expect(header).toContain('describeBackupChipText(props.backupChip)');
+    expect(header).toContain('describeBackupChipDetail(props.backupChip)');
+    expect(header, '组件里又复制了一份档位措辞表').not.toContain('const vaultStateText');
     for (const key of ['Never', 'Pending', 'Stale', 'Today', 'Days', 'Empty']) {
-      expect(header).toContain(`options.header.backupChip${key}`);
+      expect(stateText, `档位措辞少了 backupChip${key} 一条`).toContain(`options.header.backupChip${key}`);
     }
+    expect(readSource(BACKUP_CHIP_PANEL)).toContain('describeVaultBackupState');
+  });
+
+  /**
+   * 面板逐行着色不得另起一张表
+   *
+   * 徽标整体取最差档、面板逐行取各自档，两处若各写一张「verdict → 颜色」，就会出现
+   * 「徽标红、面板那一行显示绿」——颜色本来是解释「红在哪」的，此时反过来骗人。
+   * 判据钉的是映射的唯一性：只有 `changeDetection` 里那份 `VERDICT_TO_LEVEL`，
+   * 面板通过 `backupLevelOfVerdict` 读它。
+   */
+  it('面板的状态灯沿用徽标同一份档位→颜色映射，不再复制表', () => {
+    const detection = readSource(DETECTION);
+    expect(detection).toContain('export function backupLevelOfVerdict');
+    expect(detection.match(/ok:\s*'ok'/g)?.length, '档位到颜色的映射出现第二份').toBe(1);
+    expect(readSource(BACKUP_CHIP_PANEL)).toContain('backupLevelOfVerdict(props.chip.perVault[vault].verdict)');
   });
 
   it('横幅的两档也不只靠红 / 橙：图标形状跟着档位换，装饰图标对读屏器隐藏', () => {

@@ -30,22 +30,38 @@
            备份徽标排在最左：它表达的是库的健康（天级），与会话（秒级）分属两种时间尺度，
            放一起时先读更慢变的那个。 -->
       <div class="header-status">
-        <button
+        <!-- 徽标是「两库备份状态」的入口，不再是一个直接执行的按钮：点它开的面板逐行列出
+             哪个库欠着、各该导哪份文件。原先点一下按「最差那档」单路分派，用户点之前不知道
+             会被送去哪里，备完一份也不知道另一份还欠着。 -->
+        <el-popover
           v-if="backupChip.visible"
-          type="button"
-          class="backup-chip"
-          :class="`backup-chip--${backupChip.level}`"
-          :title="backupChipDetail"
-          :aria-label="t('options.header.backupChipAria', { detail: backupChipDetail })"
-          @click="handleBackupChipClick"
+          v-model:visible="backupPanelOpen"
+          trigger="click"
+          placement="bottom-end"
+          :fallback-placements="['bottom-start', 'top-end']"
+          :width="300"
         >
-          <span
-            class="backup-chip__dot"
-            aria-hidden="true"
-          ></span>
-          <el-icon><FolderChecked /></el-icon>
-          <span class="backup-chip__text">{{ backupChipText }}</span>
-        </button>
+          <template #reference>
+            <button
+              type="button"
+              class="backup-chip"
+              :class="`backup-chip--${backupChip.level}`"
+              :title="t('options.header.backupChipTitle')"
+              :aria-label="t('options.header.backupChipAria', { detail: backupChipDetail })"
+            >
+              <span
+                class="backup-chip__dot"
+                aria-hidden="true"
+              ></span>
+              <el-icon><FolderChecked /></el-icon>
+              <span class="backup-chip__text">{{ backupChipText }}</span>
+            </button>
+          </template>
+          <BackupChipPanel
+            :chip="backupChip"
+            @action="handleBackupAction"
+          />
+        </el-popover>
         <button
           v-if="remainingText"
           type="button"
@@ -360,7 +376,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import {
   Plus,
   Download,
@@ -395,8 +411,10 @@ import {
   EditPen,
 } from '@element-plus/icons-vue';
 import type { HealthGrade } from '@/utils/passwordHealth';
-import type { BackupChipState, BackupVaultChipDetail } from '@/utils/backup/changeDetection';
+import type { BackupChipState, BackupVaultKind } from '@/utils/backup/changeDetection';
+import { describeBackupChipDetail, describeBackupChipText } from '@/utils/backup/backupStateText';
 import BrandLogo from '@/components/BrandLogo.vue';
+import BackupChipPanel from './BackupChipPanel.vue';
 import { GITHUB_RELEASES_PAGE_URL } from '@/utils/urls';
 import { useI18n } from '@/utils/i18n';
 import { useSessionCountdown } from '@/composables/useSessionCountdown';
@@ -498,15 +516,20 @@ const handleHelpCommand = (command: string): void => {
   }
 };
 
+/** 徽标面板的开合：动作发生后立刻收起，不让面板挡着刚导出的文件与刚打开的库 */
+const backupPanelOpen = ref(false);
+
 /**
- * 备份徽标的出口按「最差的那一库」分派
+ * 备份徽标的出口按「用户点了哪一库」分派
  *
  * 两个库是两份互不覆盖的备份：密码库走「数据管理 → 加密备份导出」（`.aph`），
  * 个人信息库的 `.aphid` 导出只在库内弹窗里。徽标因个人信息库亮红时若仍把点击
  * 送到 `.aph` 导出，用户按提示做完会发现红色纹丝不动——出口必须落在真正欠的那份备份上。
+ * 现在「欠哪份」由面板逐行摆出来，选哪一行由用户定，本组件不再替他猜。
  */
-const handleBackupChipClick = (): void => {
-  if (props.backupChip.worstVault === 'identity') {
+const handleBackupAction = (vault: BackupVaultKind): void => {
+  backupPanelOpen.value = false;
+  if (vault === 'identity') {
     emit('openIdentity');
     return;
   }
@@ -535,52 +558,13 @@ const healthDotColor = computed(() => {
 });
 
 /**
- * 单库档位 → 该库的状态文案
+ * 徽标可见文字与 `aria-label` 明细
  *
- * `stale` 与 `ok` 都带天数，区别在颜色与「未 / 已」两个字的语义，不靠颜色单独表达状态。
+ * 措辞逻辑抽到 `utils/backup/backupStateText`：面板要逐行念同一个状态，徽标要点最坏那档，
+ * 两处各写一遍「档位怎么念」迟早漂移成两种说法。这里只保留「跟着 props 重算」这一层。
  */
-const vaultStateText = (detail: BackupVaultChipDetail): string => {
-  switch (detail.verdict) {
-    case 'never':
-      return t('options.header.backupChipNever');
-    case 'pending':
-      return t('options.header.backupChipPending');
-    case 'stale':
-      return t('options.header.backupChipStale', { days: detail.ageDays ?? 0 });
-    case 'ok':
-      return (detail.ageDays ?? 0) <= 0
-        ? t('options.header.backupChipToday')
-        : t('options.header.backupChipDays', { days: detail.ageDays ?? 0 });
-    default:
-      return t('options.header.backupChipEmpty');
-  }
-};
-
-/** 徽标可见文字：取最差库的状态 */
-const backupChipText = computed(() => {
-  const chip = props.backupChip;
-  const state = vaultStateText(chip.perVault[chip.worstVault]);
-  // 最差库不是默认被读到的「密码库」时才补库名标签——否则「个人信息库从未备份」
-  // 会被读成整库都没备份，而反过来一库绿一库红时，徽标也必须说清红在哪。
-  if (chip.worstVault === 'identity' && chip.perVault.identity.verdict !== chip.perVault.passwords.verdict) {
-    return `${t('options.header.backupChipIdentityTag')} · ${state}`;
-  }
-  return state;
-});
-
-/** 徽标 `title` 与 `aria-label`：两库各自陈述，空库也写出来，不让徽标替它报平安 */
-const backupChipDetail = computed(() =>
-  [
-    t('options.header.backupChipVaultState', {
-      vault: t('options.header.backupChipPasswordsLabel'),
-      state: vaultStateText(props.backupChip.perVault.passwords),
-    }),
-    t('options.header.backupChipVaultState', {
-      vault: t('options.header.backupChipIdentityLabel'),
-      state: vaultStateText(props.backupChip.perVault.identity),
-    }),
-  ].join(' · '),
-);
+const backupChipText = computed(() => describeBackupChipText(props.backupChip));
+const backupChipDetail = computed(() => describeBackupChipDetail(props.backupChip));
 </script>
 
 <style scoped>
