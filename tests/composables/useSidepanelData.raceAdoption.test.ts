@@ -209,22 +209,22 @@ describe('A1 快照计入竞速裁决', () => {
     const meta = await initSidepanelData(Promise.resolve(false));
 
     expect(meta).toMatchObject({ raceWinner: 'local', sessionValid: true });
-    expect(mocks.getAllPasswords).toHaveBeenCalledTimes(1);
+    expect(mocks.getAllPasswordsDetailed).toHaveBeenCalledTimes(1);
     expect(isAuthenticated.value).toBe(true);
     expect(passwords.value[0]?.id).toBe('local-entry');
   });
 
   it('本地胜出后 Background 才应答（未超 800ms 竞速门）：仍按有效会话触发一次预热兜底', async () => {
-    const gate = deferred<PasswordEntry[]>();
+    const gate = deferred<{ entries: PasswordEntry[]; undecryptableCount: number }>();
     mocks.isSessionValid.mockResolvedValue(true);
-    mocks.getAllPasswords.mockImplementation(() => gate.promise);
+    mocks.getAllPasswordsDetailed.mockImplementation(() => gate.promise);
     const sent = setupSenders();
 
     const { initSidepanelData, isAuthenticated, loading, passwords } = useSidepanelData();
     const pending = initSidepanelData(Promise.resolve(false));
 
-    await until(() => mocks.getAllPasswords.mock.calls.length > 0);
-    gate.resolve([entry('local-entry')]);
+    await until(() => mocks.getAllPasswordsDetailed.mock.calls.length > 0);
+    gate.resolve({ entries: [entry('local-entry')], undecryptableCount: 0 });
     await until(() => sent[MessageType.GET_INITIAL_DATA] === 1);
     env.backgroundResponse?.resolve({
       success: true,
@@ -244,16 +244,16 @@ describe('A1 快照计入竞速裁决', () => {
   });
 
   it('Background 迟到应答为无效会话时不触发预热（避免用假会话刷新缓存）', async () => {
-    const gate = deferred<PasswordEntry[]>();
+    const gate = deferred<{ entries: PasswordEntry[]; undecryptableCount: number }>();
     mocks.isSessionValid.mockResolvedValue(true);
-    mocks.getAllPasswords.mockImplementation(() => gate.promise);
+    mocks.getAllPasswordsDetailed.mockImplementation(() => gate.promise);
     const sent = setupSenders();
 
     const { initSidepanelData } = useSidepanelData();
     const pending = initSidepanelData(Promise.resolve(false));
 
-    await until(() => mocks.getAllPasswords.mock.calls.length > 0);
-    gate.resolve([entry('local-entry')]);
+    await until(() => mocks.getAllPasswordsDetailed.mock.calls.length > 0);
+    gate.resolve({ entries: [entry('local-entry')], undecryptableCount: 0 });
     env.backgroundResponse?.resolve({ success: true, data: { sessionValid: false, passwords: [], sortConfig: null } });
 
     await pending;
@@ -283,6 +283,47 @@ describe('A1 快照计入竞速裁决', () => {
     expect(passwords.value.map(e => e.id)).toEqual(['bg-entry']);
     // 本地路径仍冻结在会话判定，未重复提交
     expect(mocks.getAllPasswords).not.toHaveBeenCalled();
+  });
+
+  it('本地路径胜出时回填不可解密条数（首屏不把坏记录伪装成空）', async () => {
+    // 快照缺失 → 本地胜出；本地解密有 3 条坏记录，首屏认证视图须据此显式提示而非静默变短（B8）
+    mocks.isSessionValid.mockResolvedValue(true);
+    mocks.getAllPasswordsDetailed.mockResolvedValue({
+      entries: [entry('local-entry')],
+      undecryptableCount: 3,
+    });
+    setupSenders();
+
+    const { initSidepanelData, isAuthenticated, undecryptableCount } = useSidepanelData();
+    await expect(initSidepanelData(Promise.resolve(false))).resolves.toMatchObject({
+      raceWinner: 'local',
+      sessionValid: true,
+    });
+    expect(isAuthenticated.value).toBe(true);
+    expect(undecryptableCount.value).toBe(3);
+  });
+
+  it('bg 越过 800ms 竞速门后迟到胜出：记录真实耗时并标记迟到采纳', async () => {
+    // 本地冻结在会话判定，bg 在门后 1250ms 才应答 → bgLateCandidate 胜出
+    // 首屏环形日志须把这条记成「冷 SW 长尾」而非正常 800ms 竞速（否则诊断字段形同虚设）
+    mocks.isSessionValid.mockImplementation(() => new Promise<boolean>(() => {}));
+    const sent = setupSenders();
+
+    const { initSidepanelData } = useSidepanelData();
+    const pending = initSidepanelData(Promise.resolve(false));
+
+    await until(() => sent[MessageType.GET_INITIAL_DATA] === 1);
+    await vi.advanceTimersByTimeAsync(1250);
+    env.backgroundResponse?.resolve({
+      success: true,
+      data: { sessionValid: true, passwords: [entry('bg-entry')], sortConfig: null },
+    });
+
+    const meta = await pending;
+    expect(meta.raceWinner).toBe('bg');
+    expect(meta.bgLateAdopted).toBe(true);
+    expect(meta.bgPathMs).not.toBeNull();
+    expect(meta.bgPathMs as number).toBeGreaterThanOrEqual(1200);
   });
 });
 

@@ -162,6 +162,8 @@ interface InitialDataResult {
   sessionValid: boolean;
   passwords: PasswordEntry[];
   sortConfig: { prop: string; order: string } | null;
+  /** 会话有效但解密失败的条数（仅本地全量解密路径回填；bg/预热路径为明文计数缺省） */
+  undecryptableCount?: number;
   perf?: { swProcessMs: number; cacheHit: boolean; swUptimeMs: number };
 }
 
@@ -283,7 +285,8 @@ export function useSidepanelData() {
   /**
    * 会话有效但部分条目解密失败（密钥不符 / 密文损坏）的数量。
    *
-   * 由 loadPasswords 经 getAllPasswordsDetailed 回填；成功路径恒为 0。
+   * 由 initSidepanelData（本地胜出）与 loadPasswords 经 getAllPasswordsDetailed 回填；
+   * 快照/后台（预热明文）与全成功路径恒为 0。
    * 认证视图在列表非空但存在不可解条目时给出「N 条无法解密」提示，而非静默变短（B8）。
    */
   const undecryptableCount = ref(0);
@@ -721,7 +724,7 @@ export function useSidepanelData() {
   const handleMessage = (
     message: RuntimeMessage,
     _sender: chrome.runtime.MessageSender,
-    sendResponse: (response: any) => void,
+    sendResponse: (response: unknown) => void,
   ) => {
     switch (message.type) {
       case MessageType.URL_CHANGED:
@@ -773,7 +776,7 @@ export function useSidepanelData() {
   /**
    * 监听标签页更新
    */
-  const handleTabUpdated = async (_tabId: number, changeInfo: any, tab: any) => {
+  const handleTabUpdated = async (_tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
     if (changeInfo.status === 'complete' && tab.url) {
       await updateCurrentDomain();
     }
@@ -782,7 +785,7 @@ export function useSidepanelData() {
   /**
    * 监听标签页激活
    */
-  const handleTabActivated = async (_activeInfo: any) => {
+  const handleTabActivated = async (_activeInfo: chrome.tabs.OnActivatedInfo) => {
     await updateCurrentDomain();
   };
 
@@ -895,6 +898,8 @@ export function useSidepanelData() {
       let localPathMs: number | null = null;
       /** Background 路径迟到且未被采纳时，其响应是否可用于兜底预热（仅记布尔，不持有解密数据） */
       let bgLateUsable = false;
+      /** bg 是否在 800ms 竞速门之后才胜出（冷 SW 长尾），供首屏环形日志区分正常竞速与迟到采纳 */
+      let bgArrivedLate = false;
 
       // 路径 0: storage.session 加密快照直读（最快路径，纯内存 IPC + 单次 AES-GCM）
       // SW 侧 warmPasswordCache 成功后写入加密快照，侧边栏冷启动时直读解密，
@@ -955,6 +960,9 @@ export function useSidepanelData() {
         }
         bgAdopted = true;
         raceWinner = 'bg';
+        // 迟到胜出：用真实端到端耗时覆盖竞速门留下的 800ms 占位，并标记为冷 SW 长尾样本
+        bgPathMs = performance.now() - _perfBgStart;
+        bgArrivedLate = true;
         logger.debug('SidePanel: bg 原始响应迟到（竞速门超时后），作为可用结果胜出');
         return { source: 'bg' as const, data: result };
       });
@@ -1002,11 +1010,18 @@ export function useSidepanelData() {
           logger.debug(`SidePanel: 本地路径弃赛（${raceWinner} 已胜出，crud chunk 就绪后复查），跳过全量解密`);
           return null;
         }
-        const [sortConfigResult, loadedPasswords] = await Promise.all([
+        // 用 detailed 版：首屏本地胜出也要如实回填「不可解密条数」，否则坏记录被静默丢成
+        // 更短的列表、伪装成「空/无结果」（与 loadPasswords 同口径，B8 不变量）
+        const [sortConfigResult, loaded] = await Promise.all([
           getSidepanelSortConfig().catch(() => null),
-          crud.getAllPasswords(),
+          crud.getAllPasswordsDetailed(),
         ]);
-        return { sessionValid: true, passwords: loadedPasswords as PasswordEntry[], sortConfig: sortConfigResult };
+        return {
+          sessionValid: true,
+          passwords: loaded.entries as PasswordEntry[],
+          undecryptableCount: loaded.undecryptableCount,
+          sortConfig: sortConfigResult,
+        };
       })()
         .then(result => {
           localPathMs = performance.now() - _perfLocalStart;
@@ -1127,7 +1142,7 @@ export function useSidepanelData() {
           loading.value = false;
           logger.debug('SidePanel: Background 初始化数据加载完成（竞速胜出），条目数:' + data.passwords.length);
           void triggerBackgroundCacheRefresh();
-          return buildMeta('bg', true, data.perf);
+          return buildMeta('bg', true, data.perf, bgArrivedLate);
         }
 
         logger.debug('SidePanel: 会话无效（Background 验证），显示未验证状态');
@@ -1135,7 +1150,7 @@ export function useSidepanelData() {
         isAuthenticated.value = false;
         passwords.value = [];
         loading.value = false;
-        return buildMeta('bg', false, data.perf);
+        return buildMeta('bg', false, data.perf, bgArrivedLate);
       }
 
       // 本地路径竞速胜出
@@ -1158,6 +1173,7 @@ export function useSidepanelData() {
       isAuthenticated.value = true;
       passwords.value = localData.passwords;
       sortConfig.value = localData.sortConfig;
+      undecryptableCount.value = localData.undecryptableCount ?? 0;
       loading.value = false;
 
       logger.debug('SidePanel: 本地初始化数据加载完成（竞速胜出），条目数:' + localData.passwords.length);

@@ -48,6 +48,10 @@ export class DragHandler {
   private boundHandleTouchEnd: (e: TouchEvent) => void;
   private boundHandleMouseDown: (e: MouseEvent) => void;
   private boundHandleTouchStart: (e: TouchEvent) => void;
+  // 拖拽中断收尾（失焦 / 切后台 / 触摸取消）：拖拽期间临时挂上，任一触发即等同松手
+  private boundHandleWindowBlur: () => void;
+  private boundHandleVisibilityChange: () => void;
+  private boundHandleTouchCancel: () => void;
 
   constructor(options: DragHandlerOptions) {
     this.container = options.container;
@@ -67,6 +71,14 @@ export class DragHandler {
     this.boundHandleTouchEnd = this.handleTouchEnd.bind(this);
     this.boundHandleMouseDown = this.handleMouseDown.bind(this);
     this.boundHandleTouchStart = this.handleTouchStart.bind(this);
+
+    // 中断收尾：失焦/触摸取消直接结束拖拽；切后台仅在文档不可见时结束（可见态的
+    // visibilitychange 不得误判为中断，否则会打断正常拖拽）
+    this.boundHandleWindowBlur = () => this.abortDrag();
+    this.boundHandleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') this.abortDrag();
+    };
+    this.boundHandleTouchCancel = () => this.abortDrag();
 
     this.init();
   }
@@ -111,6 +123,7 @@ export class DragHandler {
     // 添加全局事件监听
     document.addEventListener('mousemove', this.boundHandleMouseMove);
     document.addEventListener('mouseup', this.boundHandleMouseUp);
+    this.attachInterruptListeners();
   }
 
   /**
@@ -128,9 +141,8 @@ export class DragHandler {
     e.preventDefault();
     this.endDrag();
 
-    // 移除全局事件监听
-    document.removeEventListener('mousemove', this.boundHandleMouseMove);
-    document.removeEventListener('mouseup', this.boundHandleMouseUp);
+    // 移除全局事件监听（含中断监听）
+    this.clearDragListeners();
 
     // 无论是否实际拖拽（包括点击后未移动的情况），都需恢复 iframe pointer-events
     this.restoreIframePointerEvents();
@@ -149,6 +161,7 @@ export class DragHandler {
     // 添加全局事件监听
     document.addEventListener('touchmove', this.boundHandleTouchMove, { passive: false });
     document.addEventListener('touchend', this.boundHandleTouchEnd);
+    this.attachInterruptListeners();
   }
 
   /**
@@ -169,9 +182,8 @@ export class DragHandler {
     e.preventDefault();
     this.endDrag();
 
-    // 移除全局事件监听
-    document.removeEventListener('touchmove', this.boundHandleTouchMove);
-    document.removeEventListener('touchend', this.boundHandleTouchEnd);
+    // 移除全局事件监听（含中断监听）
+    this.clearDragListeners();
 
     // 无论是否实际拖拽，都需恢复 iframe pointer-events
     this.restoreIframePointerEvents();
@@ -404,6 +416,44 @@ export class DragHandler {
   }
 
   /**
+   * 挂上拖拽期间才需要的中断监听（失焦 / 切后台 / 触摸取消）
+   */
+  private attachInterruptListeners(): void {
+    window.addEventListener('blur', this.boundHandleWindowBlur);
+    document.addEventListener('visibilitychange', this.boundHandleVisibilityChange);
+    document.addEventListener('touchcancel', this.boundHandleTouchCancel);
+  }
+
+  /**
+   * 解绑拖拽期间的全部全局监听（鼠标 / 触摸 / 中断）
+   *
+   * 幂等：未挂上的移除是空操作，因此正常松手与中断收尾共用一处，杜绝只解鼠标分支
+   * 导致中断后 `mousemove` 泄漏、页面被重新锁滚。
+   */
+  private clearDragListeners(): void {
+    document.removeEventListener('mousemove', this.boundHandleMouseMove);
+    document.removeEventListener('mouseup', this.boundHandleMouseUp);
+    document.removeEventListener('touchmove', this.boundHandleTouchMove);
+    document.removeEventListener('touchend', this.boundHandleTouchEnd);
+    window.removeEventListener('blur', this.boundHandleWindowBlur);
+    document.removeEventListener('visibilitychange', this.boundHandleVisibilityChange);
+    document.removeEventListener('touchcancel', this.boundHandleTouchCancel);
+  }
+
+  /**
+   * 拖拽被中断（失焦 / 切后台 / 触摸取消）
+   *
+   * 收口到与正常松手完全相同的清理路径：解绑监听 → 结束拖拽（还原 body 内联样式、
+   * 吸附落位、触发 onDragEnd）→ 还原 iframe，杜绝「切标签页后页面不可滚动、iframe 点不动」。
+   */
+  private abortDrag(): void {
+    const wasDragging = this.state.isDragging;
+    this.clearDragListeners();
+    if (wasDragging) void this.endDrag();
+    this.restoreIframePointerEvents();
+  }
+
+  /**
    * 清理资源
    *
    * 可能在拖拽进行中被销毁（如配置变更触发的重建），因此除了解绑监听，
@@ -413,10 +463,7 @@ export class DragHandler {
   destroy(): void {
     this.dragButton.removeEventListener('mousedown', this.boundHandleMouseDown);
     this.dragButton.removeEventListener('touchstart', this.boundHandleTouchStart);
-    document.removeEventListener('mousemove', this.boundHandleMouseMove);
-    document.removeEventListener('mouseup', this.boundHandleMouseUp);
-    document.removeEventListener('touchmove', this.boundHandleTouchMove);
-    document.removeEventListener('touchend', this.boundHandleTouchEnd);
+    this.clearDragListeners();
 
     this.restoreBodyStyles();
     this.restoreIframePointerEvents();
